@@ -109,11 +109,14 @@ class ProtocolSuite extends munit.FunSuite:
   }
 
   test("EngineHello round trip and snake keys") {
-    val h = EngineHello(1, "v", torch = Some("t"), vramMb = 8, dryRun = true, vulkanDevices = Seq("Vulkan0: GPU"), splitModels = Seq("anima"))
+    val h = EngineHello(1, "v", torch = Some("t"), vramMb = 8, dryRun = true, vulkanDevices = Seq("Vulkan0: GPU"),
+      splitModels = Seq("anima"), vramBudgetGib = 4)
     val js = SnakePickle.writeJs(h)
     assertEquals(js.obj.keys.toSet, Set("protocol", "engine_version", "python", "torch", "diffusers", "cuda", "device",
-      "vram_mb", "dry_run", "features", "vulkan_devices", "split_models"))
+      "vram_mb", "dry_run", "features", "vulkan_devices", "split_models", "vram_budget_gib"))
     assertEquals(SnakePickle.read[EngineHello](js), h)
+    js.obj.remove("vram_budget_gib")
+    assertEquals(SnakePickle.read[EngineHello](js).vramBudgetGib, 0)
   }
 
   test("GenerationRequest JSON has snake keys and round trips") {

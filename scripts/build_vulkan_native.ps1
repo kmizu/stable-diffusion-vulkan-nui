@@ -25,6 +25,7 @@ $patchDir=Split-Path $patch
 $patches = @('clip-vision.patch','svd.patch','conditioning-stats.patch','mask-conditioning.patch','unet-hooks.patch','dynamic-threshold.patch','clip-io-options.patch','clip-io-tokens.patch','multidiffusion.patch','latent-modifier.patch','control-resized-features.patch','negpip.patch','fooocus-inpaint.patch','cd-tuner.patch','tgate.patch','deepcache.patch','fast-cache.patch','reference.patch','agent-attention.patch','unet-only-attention.patch','lllite.patch','lllite-batch.patch','lllite-conditioning.patch','llul.patch','characteristic.patch','composable-cfg.patch','composable-lora-trace.patch','scheduled-lora-weights.patch','lora-layer-trace.patch','lora-layer-grouping.patch','aesthetic-clip-train.patch','aesthetic-text-slerp.patch','aesthetic-lora.patch','aesthetic-checkpoint-formats.patch','signed-cfg-schedule.patch','smoothed-energy-guidance.patch','incantations-pag.patch','incantations-scfg.patch','incantations-t2i-zero.patch')
 # Compose the patches against the pinned Git tree. Only rewrite sources whose blob changes.
 $patches += 'packaged-vulkan.patch'
+$patches += 'streaming-progress.patch'
 $oldIndex = $env:GIT_INDEX_FILE
 $patchIndex = Join-Path $Cache ("patches-" + [guid]::NewGuid() + ".index")
 try {

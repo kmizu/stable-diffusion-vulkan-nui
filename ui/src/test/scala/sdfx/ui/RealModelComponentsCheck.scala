@@ -77,6 +77,18 @@ object RealModelComponentsCheck:
         def clear(label: String): Unit =
           row(label).getChildren.asScala.collectFirst { case b: Button if b.getText == "自動" => b }.get.fire()
           require(field(label).getText.isEmpty && field(label).getPromptText == "自動")
+        def budget(expected: Int, next: Int): Unit =
+          val tabs = root.getContent.asInstanceOf[TabPane]
+          tabs.getSelectionModel.select(2)
+          refresh()
+          val engine = tabs.getSelectionModel.getSelectedItem.getContent
+          require(engine.lookupAll(".label").asScala.exists {
+            case label: Label => label.getText == "VRAM 使用量の目安（GiB）"
+            case _ => false
+          }, "Missing Japanese VRAM budget label")
+          val spinner = engine.lookup(".spinner").asInstanceOf[Spinner[Integer]]
+          require(spinner.getValue.intValue == expected)
+          spinner.getValueFactory.setValue(Integer.valueOf(next))
 
       def edit(initial: Settings, button: ButtonType)(drive: Form => Unit): Option[Settings] =
         val dialog = new SettingsDialog(owner, initial, localization = Some(language))
@@ -110,14 +122,17 @@ object RealModelComponentsCheck:
         form.snapshot("03-flux")
         form.select("anima")
         require(form.field("Qwen3 0.6B Base").getText == llm && form.field("Qwen Image VAE").getText == vae)
+        form.budget(0, 5)
+        form.snapshot("05-vram-budget")
       }.get
       val expected = Map("anima" -> Map("llm" -> llm, "vae" -> vae), "flux" -> Map("t5xxl" -> t5))
       Settings.save(file, saved)
       val restored = Settings.load(file)
-      require(restored.vulkanComponents == expected)
+      require(restored.vulkanComponents == expected && restored.vulkanVramBudgetGib == 5)
       require(edit(restored, ButtonType.CANCEL) { form =>
         form.select("flux")
         form.clear("T5-XXL")
+        form.budget(5, 2)
       }.isEmpty)
       val cleared = edit(restored, ButtonType.OK) { form =>
         form.select("flux")
@@ -126,9 +141,11 @@ object RealModelComponentsCheck:
         form.clear("Qwen3 0.6B Base")
         form.snapshot("04-automatic")
         form.clear("Qwen Image VAE")
+        form.budget(5, 0)
       }.get
       Settings.save(file, cleared)
       require(Settings.load(file).vulkanComponents == expected.removed("anima"))
+      require(Settings.load(file).vulkanVramBudgetGib == 0)
       println("PASS: Japanese settings, all model families, per-family overrides, cancel, save/reopen and automatic reset")
     finally
       language.localizer.stop()

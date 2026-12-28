@@ -111,6 +111,21 @@ class StateAndPluginsSuite extends munit.FunSuite:
       java.nio.file.Files.delete(home.root)
   }
 
+  test("Vulkan VRAM budget persists in GiB and defaults to automatic for older settings") {
+    import sdfx.core.config.Settings
+    import sdfx.core.json.SnakePickle
+    val current = Settings(lastModel = Some("current"))
+    val merged = SettingsMerge(current, Settings(vulkanVramBudgetGib = 8))
+    assertEquals(merged, current.copy(vulkanVramBudgetGib = 8))
+    val json = SnakePickle.writeJs(merged)
+    assertEquals(json("vulkan_vram_budget_gib").num, 8.0)
+    assertEquals(SnakePickle.read[Settings](json).vulkanVramBudgetGib, 8)
+    json.obj.remove("vulkan_vram_budget_gib")
+    val legacy = SnakePickle.read[Settings](json)
+    assertEquals(legacy.vulkanVramBudgetGib, 0)
+    assertEquals(SettingsMerge(merged, legacy), current)
+  }
+
   test("Vulkan GPU selection preserves hidden engine settings including legacy VRAM modes") {
     val original = sdfx.core.config.Settings(engineBackend = "scala-torch", vramMode = "cpu",
       scalaTorchModel = Some(" model path "), scalaTorchVramLimitMb = Some(0))

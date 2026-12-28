@@ -19,7 +19,7 @@ final class VulkanBackendSuite extends munit.FunSuite:
     assertEquals(Json.fromJs[EngineHello](hello).vulkanDevices, Seq("Vulkan0: Adapter A", "Vulkan1: Adapter B"))
   }
 
-  test("Vulkan-only discovery uses the bundled worker even with a saved legacy backend") {
+  private def withBundledWorker(run: AppHome => Unit): Unit =
     val root = Files.createTempDirectory("vulkan package ")
     try
       val runtime = root.resolve("vulkan")
@@ -27,7 +27,32 @@ final class VulkanBackendSuite extends munit.FunSuite:
       Files.createFile(runtime.resolve("jre/bin/java.exe"))
       Files.createFile(runtime.resolve("vulkan-worker.jar"))
       Files.createDirectory(runtime.resolve("bin"))
-      val home = AppHome(root)
+      run(AppHome(root))
+    finally
+      val paths = Files.walk(root)
+      try paths.iterator.asScala.toVector.reverse.foreach(Files.delete)
+      finally paths.close()
+
+  test("a positive VRAM budget overrides the worker environment and zero preserves it") {
+    import sdfx.core.json.SnakePickle
+    withBundledWorker { home =>
+      val key = "SDFX_VULKAN_MAX_VRAM_GIB"
+      val inherited = Map(key -> "12")
+      val default = SnakePickle.read[Settings]("{}")
+      val limited = SnakePickle.read[Settings]("""{"vulkan_vram_budget_gib":6}""")
+      assertEquals(default.vulkanVramBudgetGib, 0)
+      assertEquals(EngineBackend.launch(home, default, false, Map.empty).env.get(key), None)
+      assertEquals(EngineBackend.launch(home, default, false, inherited).env.get(key), Some("12"))
+      assertEquals(EngineBackend.launch(home, limited, false, Map.empty).env.get(key), Some("6"))
+      assertEquals(EngineBackend.launch(home, limited, false, inherited).env.get(key), Some("6"))
+      assertEquals(EngineBackend.launch(home, limited, true, Map.empty).env.get(key), None)
+    }
+  }
+
+  test("Vulkan-only discovery uses the bundled worker even with a saved legacy backend") {
+    withBundledWorker { home =>
+      val root = home.root
+      val runtime = root.resolve("vulkan")
       assertEquals(EngineSelection.availableBackends, Vector("vulkan"))
       val legacy = Settings(dtype = "fp32", vramMode = "sequential_offload", vaeTiling = true, fp8Storage = true)
       assertEquals(EngineBackend.loadRequest("checkpoint", legacy), sdfx.core.protocol.LoadModelRequest("checkpoint", "fp32",
@@ -51,8 +76,5 @@ final class VulkanBackendSuite extends munit.FunSuite:
       assertEquals(dry.command.last, "sdfx.engine.JvmDryRunWorker")
       assert(!dry.command.contains("--enable-native-access=ALL-UNNAMED"))
       assert(!dry.env.contains("SDFX_VULKAN_LIBRARY_DIR"))
-    finally
-      val paths = Files.walk(root)
-      try paths.iterator.asScala.toVector.reverse.foreach(Files.delete)
-      finally paths.close()
+    }
   }

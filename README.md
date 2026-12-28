@@ -8,7 +8,9 @@ Windows では ZIP を展開して `SDV-NUI.exe` を起動します。Java 25 �
 2. 上部でモデルを選び、プロンプトと画像サイズを指定して **生成**（Ctrl+Enter）を押します。VAE、バッチ、Hires、拡張機能などは必要なときだけ開けます。
 3. **Anima** は、たとえば `models/checkpoints/anima-base-v1.0.safetensors`、`models/text_encoders/qwen_3_06b_base.safetensors`、`models/vae/qwen_image_vae.safetensors` を配置すると自動で組み合わせます。別の場所にある場合や候補が複数ある場合は **設定 → モデルフォルダー → モデルの構成ファイル** から指定してモデルを再読み込みします。
 
-SD1.5・SDXL では txt2img、img2img、インペイント、Hires、LoRA、ControlNet に対応。Anima、Z-Image Turbo、MOSS-Image、FLUX.2 Klein 4B でも実機で txt2img を確認しました。系列ごとの必要ファイルと検証範囲は下記を参照してください。
+SD1.5・SDXL では txt2img、img2img、インペイント、Hires、LoRA、ControlNet に対応しています。Anima、Z-Image Turbo、MOSS-Image、FLUX.1（schnell・dev）、FLUX.2 Klein（4B・9B）、Qwen Image でも実機で txt2img を確認しました。[必要なファイル](docs/WINDOWS_VULKAN.md#split-models)と[実機で確認した構成](docs/vulkan-worker-verification.md)を掲載しています。
+
+ほかのアプリと GPU を共有して生成が遅いときは、**設定 → エンジン → VRAM 使用量の目安（GiB）** に空き容量より小さい値を指定し、エンジンを再起動してください。0 で自動設定に戻せます。
 
 [起動とビルドの手順](docs/WINDOWS_VULKAN.md) · [機能別の移植状況](docs/vulkan-parity.md)
 

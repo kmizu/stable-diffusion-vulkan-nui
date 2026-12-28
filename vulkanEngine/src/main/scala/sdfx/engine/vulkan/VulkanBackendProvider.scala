@@ -35,12 +35,16 @@ final class VulkanBackendProvider extends EngineBackendProvider:
     require(Files.isRegularFile(jar), s"Vulkan worker missing: $jar")
     require(Files.isDirectory(libraries), s"Vulkan native library directory missing: $libraries")
     val inheritedPath = environment.collectFirst { case (key, value) if key.equalsIgnoreCase("PATH") => value }
+    val budgetKey = "SDFX_VULKAN_MAX_VRAM_GIB"
+    val budget = Option.when(settings.vulkanVramBudgetGib > 0)(settings.vulkanVramBudgetGib.toString)
+      .orElse(environment.get(budgetKey))
     val workerEnv = Map(
       "SDFX_ALLOW_CODE" -> (if settings.allowCustomCode then "1" else "0"),
       "SDFX_VULKAN_LIBRARY_DIR" -> libraries.toString,
       "SDFX_VULKAN_OFFLINE" -> environment.getOrElse("SDFX_VULKAN_OFFLINE",settings.hfOffline.toString),
       "PATH" -> (libraries.toString +: inheritedPath.toList).mkString(java.io.File.pathSeparator)
-    ) ++ environment.get("SDFX_VULKAN_DEVICE").orElse(settings.vulkanDevice).map("SDFX_VULKAN_DEVICE" -> _)
+    ) ++ environment.get("SDFX_VULKAN_DEVICE").orElse(settings.vulkanDevice).map("SDFX_VULKAN_DEVICE" -> _) ++
+      budget.map(budgetKey -> _)
     EngineLaunch(
       Seq(javaExe.toString, "--enable-native-access=ALL-UNNAMED", "-jar", jar.toString),
       home.root.toAbsolutePath.normalize(), workerEnv

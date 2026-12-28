@@ -40,6 +40,7 @@ final class SettingsDialog(owner: Stage, initial: Settings, initialTab: Int = 0,
   vulkanDevice.setValue(initial.vulkanDevice.getOrElse("auto"))
   vulkanDevice.getEditor.setText(vulkanDevice.getValue)
   vulkanDevice.setMaxWidth(Double.MaxValue)
+  private val vulkanVramBudget = new SimpleIntegerProperty(initial.vulkanVramBudgetGib.max(0))
   private val pythonExe = new SimpleStringProperty(initial.pythonExe.getOrElse(""))
   private val engineBackend = new SimpleStringProperty(
     if backendChoices.contains(initial.engineBackend) then initial.engineBackend else backendChoices.headOption.getOrElse("auto"))
@@ -181,6 +182,8 @@ final class SettingsDialog(owner: Stage, initial: Settings, initialTab: Int = 0,
         "fp16 keeps the original weight formats for split models, including quantized GGUF.")
         .add("VRAM mode", W.indexCombo(VramModes.Modes.map(_._2), vramIndex),
           "GPU keeps weights on the selected adapter. Model offload stages from RAM. Sequential offload streams from disk. Auto chooses placement from available memory.")
+        .add("VRAM budget (GiB)", W.hbox(8, W.intSpinner(vulkanVramBudget, 0, Int.MaxValue, 1, 110), W.label("0 = Auto", "hint")),
+          "Set a smaller budget to leave VRAM for other apps. Restart the engine to apply.")
         .full(W.check("Decode the VAE in tiles", vaeTiling))
         .full(W.check("Retry with VAE tiling when memory runs out", vaeAuto))
         .full(W.check("Use fp16 VAE weights", vaeFp16))
@@ -296,6 +299,7 @@ final class SettingsDialog(owner: Stage, initial: Settings, initialTab: Int = 0,
     val r = d.showAndWait()
     if r.isPresent && r.get == ButtonType.OK then
       val vulkan = initial.copy(dtype = dtype.get, vulkanComponents = components.fold(initial.vulkanComponents)(_.paths),
+        vulkanVramBudgetGib = vulkanVramBudget.get,
         vramMode = if vramIndex.get == VramModes.index(initial.vramMode) then initial.vramMode else VramModes.Modes(vramIndex.get)._1,
         vaeTiling = vaeTiling.get, vaeAuto = vaeAuto.get, vaeFp16 = vaeFp16.get, fp8Storage = fp8Storage.get, hfOffline = hfOffline.get)
       val engine = SettingsDialog.engineSettings(vulkan, availableBackends, vulkanDevice.getEditor.getText) {

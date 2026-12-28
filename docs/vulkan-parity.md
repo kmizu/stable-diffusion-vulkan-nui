@@ -12,7 +12,12 @@ The desktop and MCP use the same worker. Its `hello.split_models` advertises the
 | Anima Base v1.0 and Aesthetic v1.1 | txt2img with Qwen3 0.6B Base and Qwen Image VAE, preview and automatic discovery |
 | Z-Image Turbo, FLUX.2 Klein 4B | GGUF txt2img with separate Qwen3 4B and family-specific VAE, preview |
 | MOSS-Image SFT | INT8 ConvRot txt2img with Qwen3.5 9B, external tokenizer and FLUX.2 VAE, preview |
-| FLUX.1, FLUX.2 Klein 9B, Qwen Image, non-Turbo Z-Image | Component profiles and sampling defaults implemented. GPU outputs remain unverified. |
+| FLUX.1 schnell and dev | Q4_K GGUF txt2img with CLIP-L, T5-XXL Q4_K_M and FLUX.1 VAE |
+| FLUX.2 Klein 9B distilled | Q4_0 GGUF txt2img with Qwen3 8B Q4_K_M and FLUX.2 VAE |
+| Qwen Image | Original Q4_0 GGUF txt2img with Qwen2.5-VL 7B Instruct Q4_K_M and Qwen Image VAE |
+| Non-Turbo Z-Image, Klein Base | Component profiles and sampling defaults implemented. GPU outputs remain unverified. |
+
+See the [packaged generation results](vulkan-worker-verification.md#packaged-generation) for exact files and settings. The Qwen Image result covers the original text-to-image model. Qwen Image Edit is outside this check.
 
 For these transformer families the worker uses the native automatic schedule and preserves mixed and quantized tensors at the default precision. SD U-Net graph hooks, SD ControlNet and textual inversion are rejected. A TAESD preview request uses the model VAE. Additional workflows such as img2img, Hires and LoRAs need per-family verification. Lumina 2 with Gemma 2 and custom compressed checkpoints are outside the supported set.
 

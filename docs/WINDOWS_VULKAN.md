@@ -24,7 +24,7 @@ You can also use an existing `Stable-diffusion`, `diffusion_models` or `unet` fo
 | Anima · `anima` | `qwen_3_06b_base` | `qwen_image_vae` | 20 / 4 |
 | Z-Image · `z_image` | `qwen_3_4b` or `Qwen3-4B-Instruct-2507` | `ae` | Turbo 9 / 1, other 20 / 4 |
 | MOSS-Image · `moss_image` | `Qwen3.5-9B` plus tokenizer | `flux2-vae` | 20 / 3 |
-| FLUX.1 · `flux` | `clip_l` and `t5xxl` | `ae` | schnell 4 / 1, dev 20 / 1 |
+| FLUX.1 · `flux` | `clip_l` plus `t5xxl` or `t5-v1_1-xxl-encoder` | `ae` | schnell 4 / 1, dev 20 / 1 |
 | FLUX.2 Klein · `klein4`, `klein9` | Qwen3 4B as above for 4B, `qwen3_8b` for 9B | `flux2-vae` | distilled 4 / 1, base 20 / 4 |
 | Qwen Image · `qwen_image` | `Qwen2.5-VL-7B-Instruct` | `qwen_image_vae` | 20 / 4 |
 
@@ -94,6 +94,14 @@ $env:SDFX_VULKAN_DEVICE = 'Vulkan1'
 
 Vulkan device numbering depends on the installed hardware and driver. On an integrated GPU the model and image buffers share system memory. Start with SD1.5 at 512 × 512 to check the setup. For MCP use `SDV-NUI.exe --mcp --home <settings-directory>`.
 
+### Share the GPU with another application
+
+If generation slows down while Windows shows heavy shared GPU memory use, select **Settings → Engine → VRAM mode → Auto**. Set **VRAM budget (GiB)** below the amount of dedicated memory currently available and restart the engine. Try 4 GiB when about 6 GiB are free. Enable **Decode the VAE in tiles** if decoding needs more memory.
+
+This setting tells stable-diffusion.cpp how much memory to plan for weights and working buffers. It can stage weights in RAM and divide the work into smaller parts while using Vulkan for computation. Driver allocations and other buffers can push process memory above this value. The default is 0 for automatic budgeting.
+
+Desktop and MCP share `vulkan_vram_budget_gib` in `config/settings.json`. A positive integer takes precedence over the optional `SDFX_VULKAN_MAX_VRAM_GIB` environment variable. With the setting at 0, unset the variable to restore automatic budgeting. MCP `get_status` reports the active value as `engine.vram_budget_gib`.
+
 ## Build
 
 Use a Windows x64 JDK 25, sbt, PowerShell, Visual Studio 2022 or 2026 C++ x64 Build Tools, CMake with Ninja, Git and the x64 redistributable files. The packager finds the tools through VS Installer and accepts `VCToolsRedistDir` or `-VulkanVcRedistDir` for `VC/Redist/MSVC/<version>`.
@@ -105,7 +113,7 @@ $env:JAVA_HOME = 'C:\path\to\jdk-25'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 $env:SDFX_VULKAN_ONLY = 'true'
 .\scripts\build.bat --jars-only
-.\scripts\package_windows.ps1 -VulkanOnly -JdkHome $env:JAVA_HOME -Version 0.71
+.\scripts\package_windows.ps1 -VulkanOnly -JdkHome $env:JAVA_HOME -Version 0.72
 ```
 
 The packager fetches the Windows Vulkan archive from [stable-diffusion.cpp f296cb0](https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1129-f296cb0) and verifies SHA-256 `00f1093279b64a1a4b3a14d8cb7b6fe1920cb8eda31f2fde30e17546fbf8e78d`. To reuse a local archive, pass the downloaded ZIP with `-VulkanArchive`. The packaged DLLs and their upstream license texts are under `vulkan/bin`.

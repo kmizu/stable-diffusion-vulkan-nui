@@ -1166,7 +1166,9 @@ final class McpTools(
         v("engine") = ujson.Obj("version" -> h.engineVersion, "device" -> h.device, "cuda" -> h.cuda, "vram_mb" -> h.vramMb, "python" -> h.python,
           "torch" -> h.torch.map(ujson.Str(_)).getOrElse(ujson.Null), "dry_run" -> h.dryRun, "features" -> ujson.Arr.from(h.features),
           "split_models" -> ujson.Arr.from(h.splitModels))
-        if h.vulkanDevices.nonEmpty then v("engine")("vulkan_devices") = ujson.Arr.from(h.vulkanDevices)
+        if h.vulkanDevices.nonEmpty then
+          v("engine")("vulkan_devices") = ujson.Arr.from(h.vulkanDevices)
+          v("engine")("vram_budget_gib") = h.vramBudgetGib
       }
       ToolResult.json(v)
     }),

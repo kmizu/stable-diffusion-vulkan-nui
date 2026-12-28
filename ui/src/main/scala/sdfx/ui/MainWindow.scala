@@ -1180,6 +1180,7 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
             reloadGallery()
             imageBrowser.build()
           val engineChanged = s.vulkanDevice != before.vulkanDevice || s.vulkanComponents != before.vulkanComponents ||
+            s.vulkanVramBudgetGib != before.vulkanVramBudgetGib ||
             s.engineBackend != before.engineBackend || s.scalaTorchClasspath != before.scalaTorchClasspath ||
             s.scalaTorchModel != before.scalaTorchModel || s.scalaTorchScheduler != before.scalaTorchScheduler ||
             s.scalaTorchJava != before.scalaTorchJava || s.scalaTorchUnetDevice != before.scalaTorchUnetDevice ||

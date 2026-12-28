@@ -1,5 +1,62 @@
 # Windows Vulkan inference verification
 
+## Windows v0.72 — sharing an RTX 3090
+
+The Windows x64 ZIP SHA-256 is `f9e8596a92f22818c47768776daef8c722166aff932fb57b3b16d51ffd4580e6`. The extracted launcher, both JARs, stable-diffusion.dll, ggml-vulkan.dll and ncnn.dll matched the staged build. The native inference DLL SHA-256 is `8e33bc3eca287767f0965ffe6be5ee10510a69289ea3d8e780ef603afd3ee613`. The package scan found no CUDA, PyTorch, Python or ONNX Runtime binaries.
+
+### Packaged generation
+
+Each check launched the extracted `SDV-NUI.exe --mcp` with a fresh home and only Windows and System32 on PATH. The client set `CUDA_VISIBLE_DEVICES=-1`, requested the checkpoint in the first `txt2img` call and checked that `get_status` returned `Vulkan0: NVIDIA GeForce RTX 3090`, `cuda=false`, `dry_run=false` and `vram_budget_gib=3`. The prompt was “Watercolor illustration of a red fox in a sunlit forest among white daisies” with seed 7025. The table uses 1024 × 1024, Sequential offload, tiled VAE decoding and the profile defaults for sampling, steps and CFG.
+
+| Diffusion file | Text encoder files | VAE | Euler steps / CFG | Sampling / decode |
+| --- | --- | --- | --- | --- |
+| `flux1-schnell-q4_k.gguf` | `clip_l.safetensors`, `t5-v1_1-xxl-encoder-Q4_K_M.gguf` | `ae.safetensors` | 4 / 1 | 25.87 s / 5.35 s |
+| `flux1-dev-q4_k.gguf` | `clip_l.safetensors`, `t5-v1_1-xxl-encoder-Q4_K_M.gguf` | `ae.safetensors` | 20 / 1 | 139.18 s / 5.78 s |
+| `flux-2-klein-9b-Q4_0.gguf` | `Qwen3-8B-Q4_K_M.gguf` | `flux2-vae.safetensors` | 4 / 1 | 32.57 s / 3.97 s |
+| `Qwen_Image-Q4_0.gguf` | `Qwen2.5-VL-7B-Instruct.Q4_K_M.gguf` | `qwen_image_vae.safetensors` | 20 / 4 | 399.56 s / 10.12 s |
+
+The worker loaded ggml-vulkan.dll and vulkan-1.dll. No CUDA library appeared in the module lists captured during these jobs. All four PNGs showed the red fox, forest and white flowers. In the 20-step Qwen image the fox had clearly defined eyes and fur, unlike the four-step test below.
+
+The three FLUX variants also completed at 1024 × 1024 with Auto placement and a 5 GiB budget. For schnell and dev the PNGs matched the corresponding 3 GiB runs byte for byte. Klein 9B produced a different PNG with the same recognizable composition.
+
+To reproduce a run with your own paths, place encoders in `text_encoders` next to the `diffusion_models` directory. Use a sibling `vae` directory or supply an override. Leave `-Steps` unset to test the profile default. The script checks the loaded component names, decodes the file to verify its dimensions and writes a report and log to a new directory in `outputs/vulkan-package-checks`.
+
+```powershell
+$run = @{
+    Executable = 'C:\apps\SDV-NUI\SDV-NUI.exe'
+    Side = 1024
+    VramBudgetGib = 3
+    VramMode = 'sequential_offload'
+    VaeTiling = $true
+    GenerationTimeoutMinutes = 45
+}
+.\scripts\dev\check_vulkan_package.ps1 @run -Checkpoint D:\models\diffusion_models\flux1-schnell-q4_k.gguf -Family Flux -Profile flux
+.\scripts\dev\check_vulkan_package.ps1 @run -Checkpoint D:\models\diffusion_models\flux1-dev-q4_k.gguf -Family Flux -Profile flux
+.\scripts\dev\check_vulkan_package.ps1 @run -Checkpoint D:\models\diffusion_models\flux-2-klein-9b-Q4_0.gguf -Family 'Flux.2 klein' -Profile klein9 -Components @{klein9=@{vae='D:\shared\vae\flux2-vae.safetensors'}}
+.\scripts\dev\check_vulkan_package.ps1 @run -Checkpoint D:\models\diffusion_models\Qwen_Image-Q4_0.gguf -Family 'Qwen Image' -Profile qwen_image -Components @{qwen_image=@{vae='D:\shared\vae\qwen_image_vae.safetensors'}}
+```
+
+### Memory pressure and small weight transfers
+
+Another process occupied about 14 GiB of the 24 GiB adapter. With v0.71 and automatic placement, a 1024 × 1024 FLUX.1 schnell run was stopped after five minutes during sampling. Windows had reported about 3.3 GiB of shared GPU memory for the worker. The follow-up checks used the same seed (7025), Euler, tiled decoding and 512 × 512 output.
+
+| Check | First run | Second run | Sampling time | PNG comparison |
+| --- | --- | --- | --- | --- |
+| FLUX.1 schnell, 4 steps, CFG 1 | Model offload | Auto with 4 GiB budget | 108.76 s → 22.35 s | Both SHA-256 values start with `9e3e69b7c730` and match in full |
+| Qwen Image, 4 steps, CFG 4, Auto with 5 GiB budget | Original loader | Updated loader | 102.65 s → 47.58 s | Both SHA-256 values start with `3c20544f42a3` and match in full |
+
+These are individual measurements with a shared GPU. The FLUX comparison changed both placement and budget. The Qwen comparison held the worker, model files and generation settings fixed and replaced only the inference DLL. The native loader used to wait up to 200 ms between progress checks even for small tensor batches. The [loader patch](../native/stable-diffusion/streaming-progress.patch) joins the loading threads immediately for batches of up to 64 tensors and retains the final progress update. The Qwen four-step images were very bright and lacked fine detail.
+
+At 1024 × 1024, two Qwen Image runs with a 5 GiB budget stopped during sampling with `RAM graph capacity exceeded`. The first used Auto and the second used Sequential offload. The completed run used Sequential offload, a 3 GiB budget and fewer concurrent jobs. On Windows the loader checks both physical memory and system commit headroom. If either runs low, try a smaller [VRAM budget](WINDOWS_VULKAN.md#share-the-gpu-with-another-application) and reduce concurrent workloads. The budget covers managed weights and working buffers. The worker could exceed the configured value, so these runs do not establish a minimum card size.
+
+### Regression checks
+
+The same 3 GiB and Sequential offload settings produced SD1.5 animekawa_v10 at 512 × 512 and SDXL animagine-xl-3.1 at 640 × 640. Both used DPM++ 2M, Karras, 12 steps and CFG 7. Both inspected images showed the requested fox and white flowers. Reading SDXL from a network share was slow with this setting.
+
+A single MCP session selected Klein 4B → Klein 9B → FLUX.1 schnell → FLUX.1 dev → Qwen Image → Klein 9B. At each switch the client checked the family, checkpoint and components returned by both `set_model` and `list_models`. Klein switched between Qwen3 4B and Qwen3 8B, and selecting 9B after Qwen Image restored the FLUX.2 VAE. These were selection checks. The image runs above each used a fresh process.
+
+The incremental sbt test run reported 1,361 passes, 28 skips and zero failures. The JavaFX check opened the Japanese settings dialog, changed the VRAM budget from automatic to 5 GiB, saved, reopened, cancelled another edit and restored automatic budgeting. It also checked component fields for every profile.
+
 ## Windows v0.71 — model profiles and progressive disclosure
 
 The Windows x64 build used JDK 25.0.5, sbt 2.0.12, Visual Studio 2026 and glslc from Vulkan SDK 1.4.328.1. The native build enabled SD_VULKAN, disabled both SD_CUDA and GGML_CUDA and compiled ncnn 20261020 with Vulkan. The ZIP SHA-256 is `03a01fc6bc391d39827c477d5ac5b1f70e4b9062c4baca684d864dc17659ec6f`. After extraction, the launcher, both JARs, stable-diffusion.dll, ncnn.dll and ggml-vulkan.dll matched the staging files. Package inspection found no CUDA, PyTorch, Python or ONNX Runtime binaries.
@@ -8,10 +65,10 @@ An earlier local build loaded ggml-vulkan.dll but omitted stable-diffusion.cpp's
 
 The extracted launcher used MCP stdio with a fresh home, only Windows and System32 on PATH, and CUDA_VISIBLE_DEVICES set to -1. The server reported `cuda=false` and `Vulkan0: NVIDIA GeForce RTX 3090`. During Anima inference the worker loaded ggml-vulkan.dll, vulkan-1.dll, ggml's host libraries and stable-diffusion.dll. No CUDA library appeared in the worker process.
 
-To repeat one launch from the repository with PowerShell 7.2 or later, specify your own executable and checkpoint paths. The script creates a new home in `outputs/vulkan-package-checks` and reports the generated image path. Inspect the image as well as the reported family and settings.
+To repeat one launch from the repository with PowerShell 7.2 or later, supply the executable and checkpoint paths. The script creates a fresh home under `outputs/vulkan-package-checks` and saves `launcher.log` and `result.json` with the PNG path, SHA-256, device, loaded model and settings. For split models, pass the [profile ID](WINDOWS_VULKAN.md#split-models) to check the worker's advertised support, required components and any explicit filenames. Inspect the PNG as well.
 
 ```powershell
-.\scripts\dev\check_vulkan_package.ps1 -Executable C:\apps\SDV-NUI\SDV-NUI.exe -Checkpoint D:\models\checkpoints\anima-base-v1.0.safetensors -Family Anima
+.\scripts\dev\check_vulkan_package.ps1 -Executable C:\apps\SDV-NUI\SDV-NUI.exe -Checkpoint D:\models\checkpoints\anima-base-v1.0.safetensors -Family Anima -Profile anima
 ```
 
 The worker-level tests used seed 7025 and a red fox among white flowers. Anima Base v1.0, Anima Aesthetic v1.1, MOSS-Image SFT INT8 ConvRot, Z-Image Turbo Q4_K and FLUX.2 Klein 4B Q4_0 produced 512 × 512 images. SD1.5 animekawa_v10 ran at 448 × 448 and SDXL animagine-xl-3.1 at 640 × 640. The images were inspected for recognizable subjects and color. A missing Anima encoder failed before replacing the loaded model. A subsequent Automatic VAE selection retained the original model token.

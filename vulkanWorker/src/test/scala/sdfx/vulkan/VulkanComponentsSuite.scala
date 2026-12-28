@@ -119,6 +119,36 @@ final class VulkanComponentsSuite extends munit.FunSuite:
     }
   }
 
+  test("quantized FLUX and Qwen Image releases resolve their own companions in a shared model root") {
+    fixture { root =>
+      val clip = touch(root, "text_encoders/clip_l.safetensors")
+      val t5 = touch(root, "text_encoders/t5-v1_1-xxl-encoder-Q4_K_M.gguf")
+      val qwen = touch(root, "text_encoders/Qwen2.5-VL-7B-Instruct.Q4_K_M.gguf")
+      val klein = touch(root, "text_encoders/Qwen3-8B-Q4_K_M.gguf")
+      touch(root, "text_encoders/Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
+      val ae = touch(root, "vae/ae.safetensors")
+      val flux2 = touch(root, "vae/flux2-vae.safetensors")
+      val qwenVae = touch(root, "vae/qwen_image_vae.safetensors")
+      def check(file: String, family: String, steps: Int, cfg: Double, expected: Map[String, Path]): Unit =
+        val path = touch(root, s"diffusion_models/$file")
+        val files = VulkanComponents.resolve(path, family, LoadModelRequest(path.toString))
+        assertEquals(files.map((k, v) => k -> Path.of(v)), expected)
+        assertEquals(DiffusionProfile.sampling(family, file), Some(DiffusionProfile.Sampling(steps, cfg)))
+      val flux = Map("clip_l" -> clip, "t5xxl" -> t5, "vae" -> ae)
+      check("flux1-schnell-q4_k.gguf", "Flux", 4, 1, flux)
+      check("flux1-dev-q4_k.gguf", "Flux", 20, 1, flux)
+      check("flux-2-klein-9b-Q4_0.gguf", "Flux.2 klein", 4, 1, Map("llm" -> klein, "vae" -> flux2))
+      check("Qwen_Image-Q4_0.gguf", "Qwen Image", 20, 4, Map("llm" -> qwen, "vae" -> qwenVae))
+    }
+  }
+
+  test("the optional Vulkan VRAM budget accepts only a single non-negative integer GiB value") {
+    for raw <- Seq(null, "", "  ", "0") do assertEquals(VulkanInference.parseVramBudget(raw), 0)
+    assertEquals(VulkanInference.parseVramBudget(" 4 "), 4)
+    for raw <- Seq("-1", "1.5", "Vulkan0=2", "4,cpu=2", "2147483648") do
+      intercept[IllegalArgumentException](VulkanInference.parseVramBudget(raw))
+  }
+
   test("defaults distinguish architectures and distilled variants") {
     import DiffusionProfile.*
     assertEquals(sampling("Anima", "arbitrary"), Some(Sampling(20,4)))

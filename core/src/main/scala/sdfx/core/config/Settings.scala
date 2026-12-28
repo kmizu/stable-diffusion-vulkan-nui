@@ -117,7 +117,8 @@ case class Settings(
     /** Bumped by [[Settings.migrateNativeDefaults]] once old native-engine values have been replaced. */
     nativeDefaultsVersion: Int = 0,
     vulkanDevice: Option[String] = None,
-    vulkanComponents: Map[String, Map[String, String]] = Map.empty
+    vulkanComponents: Map[String, Map[String, String]] = Map.empty,
+    vulkanVramBudgetGib: Int = 0
 ) derives RW
 
 case class SettingsRecovery(reason: String, originalSha256: Option[String])

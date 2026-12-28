@@ -77,7 +77,8 @@ case class EngineHello(
     dryRun: Boolean = false,
     features: Seq[String] = Nil,
     vulkanDevices: Seq[String] = Nil,
-    splitModels: Seq[String] = Nil
+    splitModels: Seq[String] = Nil,
+    vramBudgetGib: Int = 0
 ) derives RW
 
 case class ModelEntry(name: String, path: String, kind: String, sizeMb: Double = 0) derives RW

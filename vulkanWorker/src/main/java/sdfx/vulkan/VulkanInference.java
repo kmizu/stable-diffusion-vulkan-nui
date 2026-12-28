@@ -443,6 +443,23 @@ public final class VulkanInference implements AutoCloseable {
         }
     }
 
+    // A shared Windows adapter can spill into system memory even with automatic placement.
+    // Pass one numeric limit to sd.cpp so it can split the graph on the selected Vulkan device.
+    static int parseVramBudget(String value) {
+        if (value == null || value.isBlank()) return 0;
+        try {
+            int gib = Integer.parseInt(value.trim());
+            if (gib >= 0) return gib;
+        } catch (NumberFormatException ignored) {
+            // Report the setting name instead of forwarding arbitrary backend assignments.
+        }
+        throw new IllegalArgumentException("SDFX_VULKAN_MAX_VRAM_GIB must be a non-negative integer");
+    }
+
+    public static int vramBudgetGiB() {
+        return parseVramBudget(System.getenv("SDFX_VULKAN_MAX_VRAM_GIB"));
+    }
+
     public synchronized void load(Path model, String deviceId, ModelOptions options) {
         ensureOpen();
         if (!Files.isRegularFile(model)) throw new IllegalArgumentException("Missing model file: " + model);
@@ -460,6 +477,8 @@ public final class VulkanInference implements AutoCloseable {
                         string(a, opt, slot.equals("tokenizer") ? slot : slot + "_path", files.get(slot));
                 }
                 string(a, opt, "backend", deviceId);
+                int budget = vramBudgetGiB();
+                if (budget > 0) string(a, opt, "max_vram", Integer.toString(budget));
                 if (!options.prediction().isEmpty()) string(a, opt, "prediction", options.prediction());
                 if (!options.weights().isEmpty()) string(a, opt, "wtype", options.weights());
                 if (!options.placement().isEmpty()) string(a, opt, "params_backend", options.placement());

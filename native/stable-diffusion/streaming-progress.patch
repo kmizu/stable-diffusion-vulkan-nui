@@ -1,0 +1,12 @@
+diff --git a/src/model_loader.cpp b/src/model_loader.cpp
+--- a/src/model_loader.cpp
++++ b/src/model_loader.cpp
+@@ -1413,4 +1413,7 @@
+-        while (true) {
++        // A streamed graph can load dozens of small batches per step. Join those
++        // workers immediately instead of waiting for the next progress poll.
++        // The final progress update after join still runs for every batch.
++        while (log_progress && tensors_to_process.size() > 64) {
+             size_t current_idx = tensor_idx.load();
+             if (current_idx >= tensors_to_process.size() || failed) {
+                 break;
