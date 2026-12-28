@@ -116,7 +116,8 @@ case class Settings(
     scalaTorchVaeOffloadWeights: Boolean = false,
     /** Bumped by [[Settings.migrateNativeDefaults]] once old native-engine values have been replaced. */
     nativeDefaultsVersion: Int = 0,
-    vulkanDevice: Option[String] = None
+    vulkanDevice: Option[String] = None,
+    vulkanComponents: Map[String, Map[String, String]] = Map.empty
 ) derives RW
 
 case class SettingsRecovery(reason: String, originalSha256: Option[String])

@@ -18,6 +18,9 @@ final class VramEstimatePane(ctx: UiContext, params: () => GenerationParams):
   private var closed = false
   private var busy = false
   private var epoch = 0L
+  private def display(value: Boolean): Unit =
+    node.setVisible(value)
+    node.setManaged(value)
   private val timer = new Timeline(new KeyFrame(Duration.seconds(2), _ => refresh()))
   timer.setCycleCount(javafx.animation.Animation.INDEFINITE)
   def setActive(value: Boolean): Unit =
@@ -26,8 +29,7 @@ final class VramEstimatePane(ctx: UiContext, params: () => GenerationParams):
     if value && !ctx.services.dryRun then { timer.play(); refresh() } else timer.stop()
   private def refresh(): Unit =
     val supported = VramEstimatePane.supported(ctx.services.dryRun, ctx.services.supervisor.hello)
-    node.setVisible(supported)
-    node.setManaged(supported)
+    if !supported then display(false)
     if supported && !closed && active && !busy && !ctx.vramEstimator.isBenchmarking && ctx.services.queue.isIdle then
       val generation = params()
       val token = epoch
@@ -50,15 +52,23 @@ final class VramEstimatePane(ctx: UiContext, params: () => GenerationParams):
         busy = false
         if !closed && active && token == epoch && generation == params() then
           if result("available").bool then
+            display(true)
             val total = result("estimated_total_mb").num
             val capacity = result("total_mb").num
             val extrapolation = if result("extrapolated").bool then " · extrapolated" else ""
             val batch = if result.obj.get("batch_execution").contains(ujson.Str("sequential")) then s"${generation.batchSize} images sequentially" else s"batch ${generation.batchSize}"
             node.setText(f"Vanilla VRAM estimate: $total%.0f / $capacity%.0f MiB$extrapolation · ${generation.width}×${generation.height}, $batch · extensions excluded; cache may affect baseline")
-          else node.setText(s"VRAM estimate unavailable: ${result("reason").str.replace('_', ' ')}")
+          else if result("reason").str == "no_matching_calibration" then
+            // Before calibration there is no estimate to show above the prompt.
+            display(false)
+          else
+            node.setText(s"VRAM estimate unavailable: ${result("reason").str.replace('_', ' ')}")
+            display(true)
       } { error =>
         busy = false
-        if !closed && active && token == epoch then node.setText(s"VRAM estimate unavailable: ${Fx.message(error)}")
+        if !closed && active && token == epoch then
+          node.setText(s"VRAM estimate unavailable: ${Fx.message(error)}")
+          display(true)
       }
   def dispose(): Unit = { closed = true; epoch += 1; timer.stop() }
 

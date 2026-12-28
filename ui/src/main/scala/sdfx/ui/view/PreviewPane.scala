@@ -112,27 +112,34 @@ final class PreviewPane(ctx: UiContext, actions: ImageActions):
     b.setGraphic(icon)
     b.setGraphicTextGap(5)
     b
-  private val buttons = W.hbox(
-    6, compareButton,
+  private val secondaryActions = new javafx.scene.layout.FlowPane(6, 4,
+    actionBtn("Pano", Icons.globe(13), "View this image as a 360° panorama in the Panorama tab")(withCurrent((p, _) => ctx.sendToPanorama(p))),
+    W.button("Compare → A", "Use this image as comparison A", Seq("compact-button"))(withCurrent((p, _) => actions.compare(false, p))),
+    W.button("Compare → B", "Use this image as comparison B", Seq("compact-button"))(withCurrent((p, _) => actions.compare(true, p))))
+  private val details = W.disclosure("preview-details-toggle", "Image details", secondaryActions)
+  private val buttons = new javafx.scene.layout.FlowPane(
+    6, 4, compareButton,
     actionBtn("img2img", Icons.send(13), "Send this image and its parameters to img2img")(withCurrent((p, t) => actions.sendTo(Mode.Img2Img, p, t))),
     actionBtn("Inpaint", Icons.brush(13), "Send this image and its parameters to Inpaint")(withCurrent((p, t) => actions.sendTo(Mode.Inpaint, p, t))),
-    actionBtn("Pano", Icons.globe(13), "View this image as a 360° panorama in the Panorama tab")(withCurrent((p, _) => ctx.sendToPanorama(p))),
     actionBtn("Restore", Icons.restore(13), "Restore the generation parameters of this image into the current tab")(withCurrent((_, t) =>
       t match
         case Some(text) => actions.restore(text)
         case None       => ctx.info("This image has no generation parameters")
     )),
-    W.spacer(),
+    details,
     W.vectorButton(Icons.copy(14), "Copy the image to the clipboard")(withCurrent((p, _) => { ImageActions.copyImage(ctx, p) })),
     W.vectorButton(Icons.folder(14), "Show in folder")(withCurrent((p, _) => ImageActions.openFolder(p))),
     W.vectorButton(Icons.trash(14), "Delete this image (asks first)")(withCurrent((p, _) => actions.delete(p)))
   )
   buttons.getStyleClass.add("preview-actions")
 
-  private val compareActions = new javafx.scene.layout.FlowPane(6, 4,
-    W.button("Compare → A", "Use this image as comparison A", Seq("compact-button"))(withCurrent((p, _) => actions.compare(false, p))),
-    W.button("Compare → B", "Use this image as comparison B", Seq("compact-button"))(withCurrent((p, _) => actions.compare(true, p))))
-  private val infoBox = new VBox(6, W.hbox(8, fileLabel), info, buttons, compareActions)
+  val actionNode = new VBox(6, W.hbox(8, fileLabel), buttons, secondaryActions)
+  actionNode.getStyleClass.add("info-box")
+  actionNode.setPadding(new Insets(8, 10, 8, 10))
+  actionNode.setVisible(false)
+  actionNode.managedProperty.bind(actionNode.visibleProperty)
+  val detailsOpen = details.selectedProperty.and(actionNode.visibleProperty)
+  private val infoBox = new VBox(info)
   infoBox.getStyleClass.add("info-box")
   infoBox.setPadding(new Insets(8, 10, 8, 10))
   VBox.setVgrow(info, Priority.ALWAYS)
@@ -161,6 +168,7 @@ final class PreviewPane(ctx: UiContext, actions: ImageActions):
   /** Shows a saved image; parameters are read from the PNG unless given. */
   def show(path: Path, infotext: Option[String] = None): Unit =
     zoom.setUserData(path)
+    actionNode.setVisible(true)
     shownGeneration += 1
     liveNext = None
     liveBadge.setVisible(false)
@@ -203,6 +211,7 @@ final class PreviewPane(ctx: UiContext, actions: ImageActions):
         liveBusy = false
         if gen == shownGeneration && !img.isError then
           zoom.setUserData(null) // visible live pixels no longer belong to the last saved file
+          actionNode.setVisible(false)
           zoom.setImage(img)
           empty.setVisible(false)
           liveBadge.setVisible(true)
@@ -228,6 +237,7 @@ final class PreviewPane(ctx: UiContext, actions: ImageActions):
     shownGeneration += 1
     current = None
     zoom.setUserData(null)
+    actionNode.setVisible(false)
     zoom.setImage(null)
     empty.setVisible(true)
     liveBadge.setVisible(false)

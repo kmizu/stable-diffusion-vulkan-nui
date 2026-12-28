@@ -6,8 +6,8 @@ import java.util.concurrent.{Callable, ConcurrentLinkedQueue, CountDownLatch, Fu
 import java.util.concurrent.atomic.AtomicReference
 import javafx.application.Platform
 import javafx.embed.swing.SwingFXUtils
-import javafx.scene.control.{Button, ButtonType, CheckBox, DialogPane, Label, Slider, Spinner, TabPane, TextField}
-import javafx.scene.layout.{HBox, VBox}
+import javafx.scene.control.{Button, ButtonType, CheckBox, DialogPane, Slider, Spinner, TabPane, TextField}
+import javafx.scene.layout.HBox
 import javafx.stage.{Stage, Window}
 import javax.imageio.ImageIO
 import scala.jdk.CollectionConverters.*
@@ -119,15 +119,11 @@ object RealWdBatchSubmitCheck:
         vm.width.set(256); vm.height.set(320); vm.steps.set(2); vm.seed.set(42)
         vm.prompt.set("a detailed portrait"); vm.negativePrompt.set("low quality")
         val panel = window.panels(Mode.Img2Img)
+        panel.sections("img2img.batch").setExpanded(true)
         panel.content.applyCss(); panel.content.layout()
-        val sizeCard = panel.content.lookupAll(".card").asScala.collectFirst {
-          case box: VBox if box.getChildren.asScala.exists {
-            case label: Label => label.getText == "Size"
-            case _ => false
-          } => box
-        }.getOrElse(throw new IllegalStateException("Size card missing"))
-        val rows = sizeCard.lookupAll(".slider-row").asScala.collect { case h: HBox => h }.toSeq
-        require(rows.size == 2, s"Expected width and height slider rows, found ${rows.size}")
+        val rows = Seq("width", "height").map { field =>
+          panel.content.lookup(s"#generation-$field-spinner-img2img").getParent.asInstanceOf[HBox]
+        }
         def positions(row: HBox): (Double, Double, Double, Double) =
           val slider = row.getChildren.asScala.collectFirst { case s: Slider => s }.get
           val spinner = row.getChildren.asScala.collectFirst { case s: Spinner[?] => s }.get

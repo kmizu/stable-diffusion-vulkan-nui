@@ -1,5 +1,6 @@
 package sdfx.ui.vm
 
+import sdfx.core.model.DiffusionProfile
 import sdfx.core.protocol.{EngineError, Protocol}
 
 /** Tracks checkpoint selections separately from unrelated VAE and style loads. */
@@ -26,9 +27,20 @@ private[ui] final class CheckpointLoadRecovery:
   def canApplyStyle(attempt: Long, originalSelection: String, selected: String): Boolean =
     canRestoreStyle(attempt, originalSelection, selected)
 
-  /** Only this confirmed worker refusal is known to occur before the old model is freed. */
+  // VulkanComponents.discover rejects missing or ambiguous companions before backend.load.
+  // Other invalid_params failures do not guarantee the old model is still available.
+  private def companionRefusal(message: String): Boolean =
+    DiffusionProfile.profiles.exists { profile =>
+      val location = s"Settings → Model folders → Model components → ${profile.label}."
+      (message.startsWith(s"${profile.label} requires ") && message.endsWith(s"). Choose the file in $location")) ||
+        (message.startsWith("Multiple files match ") && message.endsWith(s". Choose one in $location"))
+    }
+
+  /** Only confirmed worker refusals known to precede the release of the old model are safe. */
   def shouldRestore(attempt: Long, requested: String, selected: String, failure: Throwable): Boolean =
     attempt == epoch && requested == selected && (failure match
-      case err: EngineError => err.workerResponseConfirmed && err.code == Protocol.ErrorCodes.Unsupported &&
+      case err: EngineError if err.workerResponseConfirmed && err.code == Protocol.ErrorCodes.Unsupported =>
         err.message.startsWith("fp8_storage needs the 'gpu' VRAM mode; auto cannot confirm")
+      case err: EngineError if err.workerResponseConfirmed && err.code == Protocol.ErrorCodes.InvalidParams =>
+        companionRefusal(err.message)
       case _ => false)

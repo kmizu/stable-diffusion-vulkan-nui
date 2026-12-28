@@ -1,0 +1,33 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -134,4 +134,7 @@
+ if (SD_VULKAN)
+     message("-- Use Vulkan as backend stable-diffusion")
+-    set(GGML_VULKAN ON)
++    # SDV-NUI supplies ggml-vulkan.dll from the matching SHA-256 verified archive.
++    if (NOT SDV_EXTERNAL_GGML_VULKAN)
++        set(GGML_VULKAN ON)
++    endif()
+ endif ()
+diff --git a/src/core/vulkan/CMakeLists.txt b/src/core/vulkan/CMakeLists.txt
+--- a/src/core/vulkan/CMakeLists.txt
++++ b/src/core/vulkan/CMakeLists.txt
+@@ -1,3 +1,9 @@
+-find_package(Vulkan COMPONENTS glslc REQUIRED)
++if (SDV_EXTERNAL_GGML_VULKAN)
++    # The extension ABI uses ggml-ext-vulkan.h. Only the shader compiler is
++    # needed here. ggml-vulkan.dll owns the calls to the Vulkan loader.
++    find_program(Vulkan_GLSLC_EXECUTABLE NAMES glslc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
++else()
++    find_package(Vulkan COMPONENTS glslc REQUIRED)
++endif()
+ set(SD_VULKAN_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+ file(MAKE_DIRECTORY "${SD_VULKAN_GENERATED}")
+@@ -23,3 +29,6 @@
+ sd_vulkan_feature(SD_VK_DOT GL_EXT_integer_dot_product)
++if (SDV_EXTERNAL_GGML_VULKAN AND NOT SD_VK_DOT)
++    message(FATAL_ERROR "SDV-NUI needs glslc with GL_EXT_integer_dot_product support for ConvRot.")
++endif()
+ sd_vulkan_feature(SD_VK_CM1 GL_KHR_cooperative_matrix)
+ sd_vulkan_feature(SD_VK_CM2 GL_NV_cooperative_matrix2)

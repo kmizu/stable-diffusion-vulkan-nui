@@ -76,7 +76,8 @@ case class EngineHello(
     vramMb: Int = 0,
     dryRun: Boolean = false,
     features: Seq[String] = Nil,
-    vulkanDevices: Seq[String] = Nil
+    vulkanDevices: Seq[String] = Nil,
+    splitModels: Seq[String] = Nil
 ) derives RW
 
 case class ModelEntry(name: String, path: String, kind: String, sizeMb: Double = 0) derives RW
@@ -101,8 +102,10 @@ case class MetadataUtilsResult(path: String, metadata: Map[String, String] = Map
 
 case class LoadModelRequest(path: String, dtype: String = "fp16", vramMode: String = "gpu", vaePath: Option[String] = None, vaeTiling: Boolean = false,
     vaeSlicing: Boolean = false,
-    fp8Storage: Boolean = false, vaeAuto: Boolean = true, vaeFp16: Boolean = false) derives RW
-case class LoadedModel(name: String, path: String, kind: String, hash: String, loadedMs: Long = 0, vaeName: Option[String] = None, vaeHash: Option[String] = None, modelToken: Option[String] = None, vaePath: Option[String] = None) derives RW
+    fp8Storage: Boolean = false, vaeAuto: Boolean = true, vaeFp16: Boolean = false,
+    componentPaths: Map[String, Map[String, String]] = Map.empty) derives RW
+case class LoadedModel(name: String, path: String, kind: String, hash: String, loadedMs: Long = 0, vaeName: Option[String] = None, vaeHash: Option[String] = None, modelToken: Option[String] = None, vaePath: Option[String] = None,
+    components: Map[String, String] = Map.empty) derives RW
 
 case class SamplerInfo(name: String, supported: Boolean = true, defaultScheduler: String = "Uniform") derives RW
 case class SamplerList(samplers: Seq[SamplerInfo], schedulers: Seq[String], upscalers: Seq[String] = Nil, preprocessors: Seq[String] = Nil) derives RW

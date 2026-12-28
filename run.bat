@@ -30,31 +30,36 @@ if %SDFX_MAJORN% LSS 25 (
   exit /b 1
 )
 
+set "SDFX_MCP="
+set "SDFX_DRY_RUN="
+for %%A in (%*) do (
+  if /i "%%~A"=="--mcp" set "SDFX_MCP=1"
+  if /i "%%~A"=="--dry-run" set "SDFX_DRY_RUN=1"
+)
+
 set "SDFX_JAR=%~dp0target\stable-diffusion-nui.jar"
 if not exist "%SDFX_JAR%" goto build
-if exist "%~dp0target\vulkan-worker.jar" goto launch
+if defined SDFX_DRY_RUN goto launch
+if exist "%~dp0target\vulkan-worker.jar" goto runtime
 :build
-(
-  >&2 echo [sdfx] Building the desktop and Vulkan worker jars with sbt ^(or run scripts\build.bat^)...
-  where sbt >nul 2>nul
-  if errorlevel 1 (
-    >&2 echo [sdfx] sbt was not found. Install sbt, then run scripts\build.bat.
-    exit /b 1
-  )
-  for %%J in ("%SDFX_JAVA%") do for %%H in ("%%~dpJ..") do set "JAVA_HOME=%%~fH"
-  call sbt -batch ui/assembly vulkanWorker/assembly 1>&2
-  if errorlevel 1 (
-    >&2 echo [sdfx] build failed.
-    exit /b 1
-  )
-)
+>&2 echo [sdfx] Building the desktop and Vulkan worker jars...
+for %%J in ("%SDFX_JAVA%") do for %%H in ("%%~dpJ..") do set "JAVA_HOME=%%~fH"
+call "%~dp0scripts\build.bat" --jars-only 1>&2
+if errorlevel 1 exit /b 1
+
+:runtime
+if defined SDFX_DRY_RUN goto launch
+if defined SDFX_VULKAN_LIBRARY_DIR goto launch
+for %%F in (ggml-vulkan.dll stable-diffusion.dll sdv-ncnn.exe ncnn.dll nsfw\nudenet.ncnn.bin) do if not exist "%~dp0target\vulkan-upstream\bin\%%F" goto prepare
+goto launch
+:prepare
+>&2 echo [sdfx] Preparing the Vulkan runtime...
+call "%~dp0scripts\build.bat" --runtime-only 1>&2
+if errorlevel 1 exit /b 1
 
 :launch
 set "SDFX_NATIVE_ACCESS="
 if %SDFX_MAJORN% GEQ 22 set "SDFX_NATIVE_ACCESS=--enable-native-access=ALL-UNNAMED"
-
-set "SDFX_MCP="
-for %%A in (%*) do if /i "%%~A"=="--mcp" set "SDFX_MCP=1"
 
 if defined SDFX_MCP (
   "%SDFX_JAVA%" -Xlog:disable -Xlog:all=warning:stderr -Djava.awt.headless=true -Dfile.encoding=UTF-8 -Xmx2g -Dsdfx.home="%~dp0." -cp "%SDFX_JAR%" sdfx.mcp.McpMain %*

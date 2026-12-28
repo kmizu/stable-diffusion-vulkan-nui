@@ -66,7 +66,8 @@ private[engine] object EngineBackend:
     val (dtype, vramMode) = loadModes(settings)
     val precision = if availableProviders == Vector("vulkan") then settings.dtype else dtype
     LoadModelRequest(path, precision, vramMode, None, settings.vaeTiling, settings.vaeSlicing,
-      settings.fp8Storage, settings.vaeAuto, settings.vaeFp16)
+      settings.fp8Storage, settings.vaeAuto, settings.vaeFp16,
+      if availableProviders == Vector("vulkan") then settings.vulkanComponents else Map.empty)
 
   def launch(home: AppHome,settings: Settings,dryRun: Boolean,environment: Map[String,String]=sys.env): EngineLaunch =
     val configured0=if environment.contains("SDFX_ENGINE_BACKEND") || savedBackend(settings)=="auto" then environment

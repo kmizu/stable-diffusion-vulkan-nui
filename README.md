@@ -2,7 +2,13 @@
 
 **日本語** | [English](README.en.md)
 
-Windows では `SDV-NUI.exe` を起動して、設定でチェックポイントのフォルダーと Vulkan GPU を選ぶ。SD1.5・SDXL の txt2img、img2img、マスク付きインペイント、hires、LoRA、ControlNet を利用できる。Java 25 の推論ワーカーが stable-diffusion.cpp を直接呼び出す。配布版の実行に Python、PyTorch、CUDA は不要。
+Windows では ZIP を展開して `SDV-NUI.exe` を起動します。Java 25 のワーカーが stable-diffusion.cpp を直接呼び出し、GPU 推論には Vulkan を使います。Python、PyTorch、CUDA のインストールは不要です。画像生成モデルは別途用意してください。
+
+1. **設定 → モデルフォルダー** で、チェックポイントや拡散モデルのあるフォルダーを追加します。
+2. 上部でモデルを選び、プロンプトと画像サイズを指定して **生成**（Ctrl+Enter）を押します。VAE、バッチ、Hires、拡張機能などは必要なときだけ開けます。
+3. **Anima** は、たとえば `models/checkpoints/anima-base-v1.0.safetensors`、`models/text_encoders/qwen_3_06b_base.safetensors`、`models/vae/qwen_image_vae.safetensors` を配置すると自動で組み合わせます。別の場所にある場合や候補が複数ある場合は **設定 → モデルフォルダー → モデルの構成ファイル** から指定してモデルを再読み込みします。
+
+SD1.5・SDXL では txt2img、img2img、インペイント、Hires、LoRA、ControlNet に対応。Anima、Z-Image Turbo、MOSS-Image、FLUX.2 Klein 4B でも実機で txt2img を確認しました。系列ごとの必要ファイルと検証範囲は下記を参照してください。
 
 [起動とビルドの手順](docs/WINDOWS_VULKAN.md) · [機能別の移植状況](docs/vulkan-parity.md)
 

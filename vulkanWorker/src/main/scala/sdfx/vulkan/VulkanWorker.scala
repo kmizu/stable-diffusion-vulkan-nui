@@ -41,6 +41,7 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
   private val writer = new OutputStreamWriter(out, UTF_8)
   private val lock = new Object
   private val executor = Executors.newSingleThreadExecutor()
+  private val probes = Executors.newSingleThreadExecutor()
   private val jobs = mutable.LinkedHashMap.empty[String, Job]
   private var protection = InterruptionProtection()
   @volatile private var loaded = Option.empty[LoadedModel]
@@ -89,6 +90,7 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
 
   private def hello = Obj("protocol" -> 1, "engine_version" -> "vulkan-sd.cpp-f296cb0", "cuda" -> false,
     "dry_run" -> false, "device" -> display(device), "vulkan_devices" -> Arr.from(adapters.map(display)),
+    "split_models" -> Arr.from(sdfx.core.model.DiffusionProfile.profiles.map(p => Str(p.id))),
     "features" -> Arr.from(Vector("txt2img", "aesthetic_embedding", "aesthetic_score", "lora", "embeddings", "external_vae", "controlnet", "img2img", "animatediff", "animatediff_encode", "photomaker", "inpaint", "hires_fix", "img2img_hires_fix", "temporal_lab", "vae_tools", "list_devices", "system_info", "vram_estimator", "prevent_interrupt", VulkanClipIo.id, VulkanFusionPrompt.id, VulkanWeightGradient.id) ++ VulkanTools.features ++
       Vector(VulkanIncantations.id) ++
       (if backend.supportsUnetHooks() then VulkanUnetHooks.attentionHooks.toVector.sorted else Vector.empty) ++
@@ -178,18 +180,20 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
                 response("active_id") = job.filter(j => affected && j.running).fold[Value](ujson.Null)(j => Str(j.id))
                 result(key, response)
               }
-              case k if wdCommands(k) || VulkanTools.commands(k) || benchmarkCommands(k) || Set("run_code", "novel_view", "img2vid", "chara_searcher", "restore_faces", "txt2img", "img2img", "aesthetic_embedding", "clip_interrogator", "temporal_lab", "vae_tools", "system_info", "load_model", "unload", "set_vae")(k) =>
+              case k if wdCommands(k) || VulkanTools.commands(k) || benchmarkCommands(k) || Set("run_code", "novel_view", "img2vid", "chara_searcher", "restore_faces", "txt2img", "img2img", "aesthetic_embedding", "clip_interrogator", "temporal_lab", "vae_tools", "system_info", "probe_model", "load_model", "unload", "set_vae")(k) =>
                 val job = new Job(key, kind, owner, password)
                 lock.synchronized {
                   if jobs.contains(key) then invalid("Duplicate in-flight request id")
                   jobs(key) = job
-                  executor.execute(() => execute(job, params))
+                  val queue = if k == "probe_model" then probes else executor
+                  queue.execute(() => execute(job, params))
                 }
               case _ => unsupported(kind)
           catch case NonFatal(e) => error(id, e)
     finally
       // On EOF release the context only after all admitted native calls have returned.
       stopJobs()
+      probes.close()
       executor.close()
       try backend.unload() finally controlModels.close()
 
@@ -324,6 +328,10 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
               val request = GenerationRequest(p, dir.toString, previewEvery = 0)
               Json.fromJs[GenerationResult](generate(job, generation(Json.toJs(request)))))
         case "system_info" => VulkanDiagnostics.inventory(raw, status, hello("features"), () => job.check())
+        case "probe_model" =>
+          val path = decode(Path.of(raw("path").str).toAbsolutePath.normalize())
+          if !Files.isRegularFile(path) || !checkpoint(path) then invalid(s"A supported checkpoint file is required: $path")
+          Obj("kind" -> backend.probeFamily(path))
         case "load_model" => load(raw)
         case "unload" =>
           backend.unload()
@@ -334,7 +342,7 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
         case "set_vae" =>
           val model = currentModel
           val path = decode(raw.obj.get("path").filterNot(_ == ujson.Null).map(_.str)).map(VulkanConditioning.file(_, "VAE"))
-          if path == model.vaePath then Json.toJs(model)
+          if path == loadRequest.get.vaePath then Json.toJs(model)
           else loadModel(loadRequest.get.copy(vaePath = path))
         case "txt2img" | "img2img" =>
           sdfx.vulkan.tools.VulkanEmbeddings.withGeneration(raw, currentModel, () => job.cancelled) { prepared =>
@@ -361,7 +369,8 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
       case "none" => "none"
       case "approx" => "proj"
       // Decode with the active VAE when separate TAESD weights are unavailable.
-      case "taesd" => if sdfx.vulkan.tools.VulkanVae.tinyPath(currentModel,None).isDefined then "tae" else "vae"
+      case "taesd" => if transformer(currentModel) then "vae"
+        else if sdfx.vulkan.tools.VulkanVae.tinyPath(currentModel,None).isDefined then "tae" else "vae"
       case "vae" => "vae"
       case method => invalid(s"Unknown preview method: $method")
     job.frames = sdfx.vulkan.tools.VulkanFrames.start(req, () => job.cancelled, job.imagePassword)
@@ -387,17 +396,25 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
   private def currentModel: LoadedModel =
     loaded.getOrElse(throw EngineError("no_model", "Load a checkpoint before generation"))
 
+  // A bundled transformer has no external files but still needs its own scheduler and decoder.
+  private def transformer(model: LoadedModel): Boolean =
+    sdfx.core.model.DiffusionProfile.find(model.kind, model.name).nonEmpty
+
   private def load(raw: Value): Value =
     val req = decode(Json.fromJs[LoadModelRequest](raw))
     checkFields(raw, Json.toJs(req))
     loadModel(req)
 
   private def loadModel(req: LoadModelRequest): Value =
-    val opts = VulkanConditioning.options(req, device.id())
+    val base = VulkanConditioning.options(req, device.id())
     val path = Path.of(req.path).toAbsolutePath.normalize()
     if !Files.isRegularFile(path) || !checkpoint(path) then invalid(s"A supported checkpoint file is required: $path")
     val start = System.nanoTime()
     try
+      val family = backend.probeFamily(path)
+      val files = VulkanComponents.resolve(path, family, req)
+      val opts = if sdfx.core.model.DiffusionProfile.find(family, path.getFileName.toString).nonEmpty then
+        base.withTransformerComponents(files.asJava) else base
       val hash = BrowserFiles.sha256(path).take(10)
       val vae = Option(opts.vae()).filter(_.nonEmpty)
       val vaeHash = vae.map(p => BrowserFiles.sha256(Path.of(p)).take(10))
@@ -408,13 +425,15 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
         case other => other
       val model = LoadedModel(checkpointName(path.getFileName.toString), path.toString,
         kind, hash, (System.nanoTime() - start) / 1000000, vae.map(VulkanConditioning.stem), vaeHash,
-        modelToken = Some(UUID.randomUUID().toString), vaePath = vae)
+        modelToken = Some(UUID.randomUUID().toString), vaePath = vae, components = files)
       loaded = Some(model)
-      loadRequest = Some(req.copy(path = path.toString, vaePath = vae))
+      // Retain the explicit VAE choice separately from the automatically paired decoder.
+      loadRequest = Some(req.copy(path = path.toString, vaePath = Option(base.vae()).filter(_.nonEmpty)))
       activeOptions = Some(opts)
       activeResourceFiles = Map.empty
       Json.toJs(model)
     catch
+      case e: EngineError => throw e
       case e: VulkanInference.NativeFailure => throw e
       case NonFatal(e) => throw EngineError("model_load_failed", s"${display(device)}: ${e.getMessage}")
 
@@ -429,7 +448,7 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
     val previous = loadRequest.get
     req.params.vae.filter(_.nonEmpty).foreach { name =>
       val matches = if Set("Automatic", "None")(name) then previous.vaePath.isEmpty
-        else previous.vaePath.exists(path => path == name || VulkanConditioning.stem(path) == name.replace('\\', '/').split('/').last)
+        else currentModel.vaePath.exists(path => path == name || VulkanConditioning.stem(path) == name.replace('\\', '/').split('/').last)
       if !matches then invalid(s"Select VAE '$name' with set_vae before generation")
     }
     val controls = resolveControls(req,job)
@@ -438,8 +457,11 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
     val names = req.embeddingPaths.map(VulkanConditioning.stem).toSet
     val extra = toolSession.embeddingPaths(currentModel).filterNot(p => names(VulkanConditioning.stem(p)))
     val embeddings = VulkanConditioning.activeEmbeddings(req.copy(embeddingPaths = req.embeddingPaths ++ extra))
-    val baseOptions = VulkanConditioning.options(previous, device.id(), control, embeddings, req.params.hooks)
-    val tiny = Option.when(req.previewMethod == "taesd")(sdfx.vulkan.tools.VulkanVae.tinyPath(currentModel,None)).flatten
+    val dit = transformer(currentModel)
+    if dit && embeddings.nonEmpty then unsupported(s"textual inversion on ${currentModel.kind}")
+    val base = VulkanConditioning.options(previous, device.id(), control, embeddings, req.params.hooks)
+    val baseOptions = if dit then base.withTransformerComponents(currentModel.components.asJava) else base
+    val tiny = Option.when(req.previewMethod == "taesd" && !dit)(sdfx.vulkan.tools.VulkanVae.tinyPath(currentModel,None)).flatten
     val opts = tiny.fold(baseOptions)(path => baseOptions.withTinyPreview(path.toString))
     if !activeOptions.contains(opts) then
       val controlFile = controls.find(_._2 == control).map { (name,normalized) =>
@@ -489,6 +511,12 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
   private def generate(job: Job, gen: Generation, fooocusDir: Option[Path], loraTrace: Option[VulkanLoraTrace.Run]): Value =
     val model = currentModel
     val requested = gen.request.params
+    val split = transformer(model)
+    if split && requested.controlnet.exists(_.enabled) then unsupported(s"ControlNet on ${model.kind}")
+    if split && requested.hooks.get("model_sampling").exists(!_.obj.get("enabled").contains(ujson.Bool(false))) then
+      unsupported(s"U-Net prediction overrides on ${model.kind}")
+    def scheduleName(selection: String, resolved: String): String =
+      if split && selection == "Automatic" then "" else schedulers.getOrElse(resolved,unsupported(s"scheduler $resolved"))
     val sag = requested.hooks.get("sag").filterNot(_.obj.get("enabled").contains(ujson.Bool(false)))
     val pag = requested.hooks.get("pag").exists(v => !v.obj.get("enabled").contains(ujson.Bool(false)))
     val skipSag = sag.nonEmpty && (model.kind=="sdxl" || requested.isImg2Img || requested.controlnet.exists(_.enabled) || pag)
@@ -571,6 +599,7 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
       .orElse(VulkanLatentModifier.config(p).map(_ => VulkanLatentModifier.id))
       .orElse(Option.when(VulkanIncantations.attentionPasses(p))(VulkanIncantations.id))
       .orElse(Option.when(tweak.nonEmpty || separateHires && p.hires.upscaler.startsWith("Latent"))(VulkanGraph.latentHires))
+    if split then graph.foreach(hook => unsupported(s"$hook on ${model.kind} (requires a Stable Diffusion U-Net)"))
     def cdFollowup(width: Int, height: Int): Option[VulkanCdTuner.Options] =
       graph.filter(_ == VulkanCdTuner.id).flatMap { _ =>
         val baseSteps = p.img2img.fold(p.steps)(i => ((p.steps * i.denoisingStrength).toInt + 1).min(p.steps))
@@ -647,7 +676,7 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
           fooocus = fooocusAssets, aestheticDigest = recordAesthetic, aestheticProgress = aestheticProgress)
         case None =>
           val generated = backend.generate(activePrompt, p.negativePrompt, p.width, p.height, p.steps, p.cfgScale, seed,
-            samplers(p.samplerName), schedulers(gen.scheduler), p.clipSkip, imageOptions, activeConditioning, progress(None))
+            samplers(p.samplerName), scheduleName(p.scheduler, gen.scheduler), p.clipSkip, imageOptions, activeConditioning, progress(None))
           val highres = if !separateHires then generated else
             job.check()
             val h = p.hires
@@ -671,7 +700,7 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
             val mask = inputs.flatMap(_.mask).map(VulkanImageInputs.resize(_,w,ht,0)).orNull
             val condition = prepareConditioning(req.copy(params = pass),job,resources,Some(p.steps -> p.cfgScale))
             backend.generate(pass.prompt,pass.negativePrompt,w,ht,scheduleSteps,pass.cfgScale,seed,method,
-              schedulers.getOrElse(schedule,unsupported(s"hires scheduler $schedule")),p.clipSkip,
+              scheduleName(scheduler, schedule),p.clipSkip,
               new VulkanInference.ImageOptions(source,mask,strength,null,maskConditioning(strength)),condition,progress(Some("hires")))
           Seq(inputs.fold(highres)(_.finish(highres)))
       rendered.map { first =>
@@ -691,7 +720,7 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
             val schedule = if h("scheduler").str == "Use same scheduler" then p.scheduler else h("scheduler").str
             val method = samplers.getOrElse(sampler, unsupported(s"refinement sampler $sampler"))
             val actualSchedule = if schedule == "Automatic" then defaultSchedule(sampler) else schedule
-            val nativeSchedule = schedulers.getOrElse(actualSchedule, unsupported(s"refinement scheduler $actualSchedule"))
+            val nativeSchedule = scheduleName(schedule, actualSchedule)
             val steps = h("steps").num.toInt
             val cfg = h("cfg").num
             val refinementParams = p.copy(width = w, height = ht,
@@ -778,7 +807,7 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
             (pos,neg,w,h,steps,cfg,sampler,regionSeed,opts) => cdFollowup(w, h) match
               case None =>
                 backend.generate(pos,neg,w,h,steps,cfg,regionSeed,samplers.getOrElse(sampler,unsupported(s"ADetailer sampler $sampler")),
-                  schedulers(gen.scheduler),p.clipSkip,opts,faceConditioning,progress(Some("adetailer")))
+                  scheduleName(p.scheduler, gen.scheduler),p.clipSkip,opts,faceConditioning,progress(Some("adetailer")))
               case Some(tuner) =>
                 val params = p.copy(prompt = pos, negativePrompt = neg, width = w, height = h, steps = steps,
                   cfgScale = cfg, samplerName = sampler, hires = p.hires.copy(enabled = false),
@@ -819,7 +848,10 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
           modelKeywordSourcePrompt = planned.map(_.source),
           hiresSeed = pass.map(_.seed), hiresSubseed = pass.map(_.subseed), hiresRepeat = pass.map(_.repeat),
           hiresSubseedStrength = pass.map(_.strength), hiresSeedResizeFromW = pass.map(_.width), hiresSeedResizeFromH = pass.map(_.height),
-          infotextFields = Seq("Vulkan device" -> display(device)) ++ aestheticHash.toSeq.map("Aesthetic embedding SHA256" -> _) ++
+          infotextFields = Seq("Vulkan device" -> display(device)) ++
+            model.components.toSeq.sortBy(_._1).collect { case (key, path) if key != "vae" =>
+              s"Vulkan $key" -> Path.of(path).getFileName.toString
+            } ++ aestheticHash.toSeq.map("Aesthetic embedding SHA256" -> _) ++
             score.toSeq.flatMap(_.fields), pngChunks = score.toSeq.flatMap(_.chunks))
       }
     }
@@ -833,5 +865,6 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
       auxiliaryImages = auxiliary.toSeq, intermediateArtifacts = job.frames.toSeq.flatMap(_.finish()),
       composableLoraTrace = diagnostics.map(_._2),
       systemInfo = Option.when(req.systemInfoFields.nonEmpty)(VulkanDiagnostics.metadata(status, req.systemInfoFields)),
-      scheduler = Some(gen.scheduler), warnings = gen.warnings ++ sagWarnings ++ resources.toSeq.flatMap(_.warnings),
+      scheduler = Some(if split && p.scheduler == "Automatic" then "Automatic" else gen.scheduler),
+      warnings = gen.warnings ++ sagWarnings ++ resources.toSeq.flatMap(_.warnings),
       resourceHashes = resources.map(r => r.hashes ++ Map("model" -> model.hash) ++ model.vaeHash.map("vae" -> _)).getOrElse(Map.empty)))

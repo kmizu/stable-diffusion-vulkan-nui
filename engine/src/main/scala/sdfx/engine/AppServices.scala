@@ -96,7 +96,12 @@ final class AppServices(
   val supervisor: EngineSupervisor = new EngineSupervisor(
     launchOverride.getOrElse(() => EngineBackend.launch(home,_settings,dryRun)),
     log,
-    extraFeatures = () => if NativeNsfwCensor.available(home) then Seq("nsfw_checker") else Nil
+    extraFeatures = () => if EngineSelection.availableBackends != Vector("vulkan") && NativeNsfwCensor.available(home) then Seq("nsfw_checker") else Nil,
+    reloadParams = params =>
+      if EngineSelection.availableBackends != Vector("vulkan") then params
+      else
+        val previous = Json.fromJs[LoadModelRequest](params)
+        LoadModelWire.json(EngineBackend.loadRequest(previous.path, _settings).copy(vaePath = previous.vaePath))
   )
   val client: EngineClient = new EngineClient(supervisor)
   lazy val promptTools = new sdfx.core.prompttools.PromptToolsService(home.configDir.resolve("prompt-tools"))
@@ -146,7 +151,7 @@ final class AppServices(
     try catalog.refresh()
     catch case NonFatal(e) => log(s"[sdfx] model list refresh failed: ${e.getMessage}")
     _settings.lastModel.filter(_.nonEmpty).foreach { m =>
-      try loadCheckpoint(m, remember = false)
+      try loadCheckpoint(m, remember = false, vae = _settings.lastVae.filter(v => catalog.findVae(v).isDefined))
       catch case NonFatal(e) => log(s"[sdfx] cannot load last model '$m': ${e.getMessage}")
     }
     _settings.lastVae.filter(v => v.nonEmpty && v != "Automatic" && v != "None").foreach { v =>
@@ -158,14 +163,24 @@ final class AppServices(
   def startAsync(): Future[EngineHello] = Future(start())
 
   /** Loads a checkpoint by catalog name/title/path and remembers it as `lastModel`. */
-  def loadCheckpoint(name: String, remember: Boolean = true): LoadedModel =
+  def loadCheckpoint(name: String, remember: Boolean = true, vae: Option[String] = None): LoadedModel =
     val path = catalog.findCheckpoint(name).map(_.path)
       .orElse(Some(home.resolve(name)).filter(f => Files.isRegularFile(f) && generator.withinDirs(f, _settings.modelDirs.checkpoints)).map(_.toString))
       .getOrElse(throw EngineError(Protocol.ErrorCodes.InvalidParams, s"checkpoint not found: $name"))
     val s = _settings
-    val m = awaitOrRestart(client.loadModel(EngineBackend.loadRequest(path, s)), timeouts.load, "load_model")
+    val req = EngineBackend.loadRequest(path, s)
+    val explicit = vae.filter(_ => supervisor.hello.exists(_.splitModels.nonEmpty))
+      .filter(v => v.nonEmpty && v != "Automatic" && v != "None")
+    val vaePath = explicit.map(v => catalog.findVae(v).getOrElse(
+      throw EngineError(Protocol.ErrorCodes.InvalidParams, s"VAE not found: $v")).path)
+    def transformer(model: LoadedModel) = sdfx.core.model.DiffusionProfile.find(model.kind, model.name).nonEmpty
+    val previousTransformer = supervisor.loadedModel.exists(transformer)
+    val m = awaitOrRestart(client.loadModel(req.copy(vaePath = vaePath)), timeouts.load, "load_model")
     catalog.rememberHash(m)
-    if remember then updateSettings(_.copy(lastModel = Some(catalog.findCheckpoint(name).map(_.name).getOrElse(name))))
+    if remember then updateSettings { settings =>
+      settings.copy(lastModel = Some(catalog.findCheckpoint(name).map(_.name).getOrElse(name)),
+        lastVae = if previousTransformer || transformer(m) then explicit else explicit.orElse(settings.lastVae))
+    }
     m
 
   /** Sets the VAE (None / "Automatic" = checkpoint default) and remembers it as `lastVae`. */

@@ -121,6 +121,7 @@ if ($NativeOnly -or $VulkanOnly) {
         finally { $reader.Dispose() }
         $expected = if ($VulkanOnly) { 'sdfx.engine.vulkan.VulkanBackendProvider' } else { 'sdfx.engine.scalatorch.ScalaTorchBackendProvider' }
         if ($VulkanOnly -and ($jarArchive.Entries.FullName -match '^(scalatorch|sdfx/(scalatorch|engine/scalatorch))/')) { throw 'Scala-torch present in Vulkan application jar.' }
+        if ($VulkanOnly -and $jarArchive.GetEntry('ai/onnxruntime/OrtEnvironment.class')) { throw 'Unexpected ONNX Runtime in Vulkan application jar.' }
         if ($providers.Count -ne 1 -or $providers[0] -ne $expected) {
             throw "Native-only jar must contain only $expected; found: $($providers -join ', ')"
         }
@@ -165,34 +166,9 @@ foreach ($required in @("$appName.exe", 'app/stable-diffusion-nui.jar', 'runtime
 if ($VulkanOnly) {
     $nativeRoot = Join-Path $image 'vulkan'
     $nativeBin = Join-Path $nativeRoot 'bin'
-    [IO.Directory]::CreateDirectory($nativeBin) | Out-Null
-    $asset = 'sd-master-f296cb0-bin-win-vulkan-x64.zip'
-    if (-not $VulkanArchive) {
-        $VulkanArchive = Join-Path $run $asset
-        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1129-f296cb0/$asset" -OutFile $VulkanArchive
-    }
-    if ((Get-FileHash -LiteralPath $VulkanArchive).Hash -ne '00f1093279b64a1a4b3a14d8cb7b6fe1920cb8eda31f2fde30e17546fbf8e78d') { throw 'Vulkan archive checksum mismatch.' }
-    $upstream = Join-Path $run 'upstream'
-    Expand-Archive -LiteralPath $VulkanArchive -DestinationPath $upstream
-    Get-ChildItem -LiteralPath $upstream -File | Where-Object { $_.Extension -in '.dll','.txt' } | Copy-Item -Destination $nativeBin
-    & (Join-Path $PSScriptRoot 'build_vulkan_native.ps1') -Destination $nativeBin
-    if (-not $VulkanVcRedistDir) {
-        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-        if (Test-Path -LiteralPath $vswhere) {
-            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-            if ($vs) {
-                $redist = Get-ChildItem -Directory (Join-Path $vs 'VC/Redist/MSVC') | Where-Object { $_.Name -match '^14\.[\d.]+$' } |
-                    Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
-                if ($redist) { $VulkanVcRedistDir = $redist.FullName }
-            }
-        }
-    }
-    if (-not $VulkanVcRedistDir) { throw 'Pass the Visual C++ redistributable directory (VC/Redist/MSVC/<version>) with -VulkanVcRedistDir.' }
-    foreach ($name in 'msvcp140.dll','msvcp140_codecvt_ids.dll','vcruntime140.dll','vcruntime140_1.dll','vcomp140.dll') {
-        $component = if ($name -eq 'vcomp140.dll') { 'Microsoft.VC143.OpenMP' } else { 'Microsoft.VC143.CRT' }
-        Copy-Item -LiteralPath (Join-Path $VulkanVcRedistDir "x64/$component/$name") -Destination $nativeBin
-    }
-    & (Join-Path $PSScriptRoot 'build_vulkan_ncnn.ps1') -Destination $nativeBin -IncludeWeights:$IncludeVulkanWd -IncludeCharacterWeights:$IncludeVulkanCharacterModels -IncludeBlip:$IncludeVulkanBlip
+    & (Join-Path $PSScriptRoot 'prepare_vulkan_runtime.ps1') -Destination $nativeBin `
+        -VulkanArchive $VulkanArchive -VulkanVcRedistDir $VulkanVcRedistDir `
+        -IncludeVulkanWd:$IncludeVulkanWd -IncludeVulkanCharacterModels:$IncludeVulkanCharacterModels -IncludeVulkanBlip:$IncludeVulkanBlip
     if ($IncludeVulkanCustomCode) {
         & (Join-Path $PSScriptRoot 'build_vulkan_custom_code.ps1') -Destination (Join-Path $nativeRoot 'custom-code') -JdkHome $JdkHome
     }
@@ -240,6 +216,7 @@ if (-not ($payload -contains $nudenet)) { throw "Pinned NudeNet detector missing
 $nudenetHash = (Get-FileHash -LiteralPath (Join-Path $repo $nudenet) -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($nudenetHash -ne '9832f15515bdb06bcb5a77beb60bc8ea54439bd7ecbaac46dac3b760b3dd13cc') { throw "NudeNet detector hash mismatch: $nudenetHash" }
 foreach ($relative in $payload) {
+    if ($VulkanOnly -and $relative -eq $nudenet) { continue } # Converted and verified in build_vulkan_ncnn.ps1.
     $source = Join-Path $repo $relative
     $item = Get-Item -LiteralPath $source
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing linked source: $relative" }

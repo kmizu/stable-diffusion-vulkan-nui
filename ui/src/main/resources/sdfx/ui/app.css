@@ -123,17 +123,9 @@
     -fx-padding: 4 9 4 9;
     -fx-font-size: 12px;
 }
-.subtle-link-button {
-    -fx-background-color: transparent;
-    -fx-background-insets: 0;
-    -fx-border-color: transparent;
-    -fx-text-fill: -sdfx-accent-hover;
-    -fx-font-size: 12px;
-    -fx-padding: 2 6 2 6;
-}
-.subtle-link-button:hover {
-    -fx-background-color: -sdfx-accent-soft;
-    -fx-background-radius: 5;
+.toggle-button.options-active {
+    -fx-border-color: -sdfx-accent;
+    -fx-border-radius: 6;
 }
 .pill-toggle {
     -fx-background-radius: 14, 13;
@@ -456,19 +448,6 @@
     -fx-padding: 6 10 6 10;
 }
 
-.fast-mode-row {
-    -fx-background-color: -sdfx-panel-2;
-    -fx-border-color: -sdfx-border;
-    -fx-border-radius: 6;
-    -fx-background-radius: 6;
-    -fx-padding: 6 10 6 10;
-}
-.fast-mode-check { -fx-font-weight: bold; }
-
-.extensions-header {
-    -fx-background-color: -sdfx-panel;
-}
-
 .titled-pane > .title {
     -fx-background-color: -sdfx-panel;
     -fx-background-radius: 8;
@@ -489,6 +468,7 @@
     -fx-padding: 10 12 12 12;
 }
 .titled-pane:hover > .title { -fx-background-color: -sdfx-panel-2; }
+.extensions-group > .content { -fx-padding: 8 4 6 4; }
 .section-active > .title { -fx-border-color: -sdfx-border -sdfx-border -sdfx-border -sdfx-accent; -fx-border-width: 1 1 1 3; }
 .subsection > .title, .subsection > .content {
     -fx-background-color: -sdfx-panel-2;

@@ -21,7 +21,7 @@ function Get-Asset([string]$Url, [string]$Name, [string]$Digest) {
     if (-not [IO.File]::Exists($file)) {
         $temp = "$file.$([guid]::NewGuid()).part"
         try {
-            Invoke-WebRequest -Uri $Url -OutFile $temp
+            Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $temp
             Confirm-Hash $temp $Digest
             [IO.File]::Move($temp,$file)
         } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
@@ -35,18 +35,42 @@ function Get-Sdk([string]$Project,[string]$Name,[string]$Digest) {
     if (-not [IO.Directory]::Exists($dir)) { Expand-Archive -LiteralPath $zip -DestinationPath $Cache }
     return $dir
 }
-$sdk = Get-Sdk 'Tencent/ncnn' 'ncnn-20261020-windows-vs2022-shared' '7f39107af5ee4c1e657b8fd01e8b3cad6c0ab7fdbb0713532f01937134285b3d'
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'Visual Studio x64 C++ Build Tools are required to build the ncnn bridge.' }
 Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
 Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64' | Out-Null
+
+# Build the Vulkan library and headers from the same release as the model converter.
+# Keep the x64 baseline for host-side operations and omit optional AVX variants.
+$revision = '7e36d25cb153092ba87a60530455c7376fedf452'
+$ncnnSource = Join-Path $Cache 'source-20261020'
+$build = Join-Path $Cache 'build-20261020'
+$sdk = Join-Path $Cache 'x64-20261020'
+if (!(Test-Path -LiteralPath "$ncnnSource/.git")) {
+    & git clone --depth 1 --branch 20261020 https://github.com/Tencent/ncnn.git $ncnnSource
+    if ($LASTEXITCODE) { throw 'Failed to fetch ncnn source.' }
+}
+if ((& git -C $ncnnSource rev-parse --verify HEAD) -ne $revision) { throw "Unexpected ncnn revision in $ncnnSource" }
+if (!(Test-Path -LiteralPath "$ncnnSource/glslang/.git")) {
+    & git -C $ncnnSource submodule update --init --depth 1 --checkout -- glslang
+    if ($LASTEXITCODE) { throw 'Failed to fetch the ncnn glslang dependency.' }
+}
+$changes = & git -C $ncnnSource status --porcelain --ignore-submodules=none
+if ($LASTEXITCODE -or $changes) { throw "Modified ncnn or glslang source in $ncnnSource" }
+& cmake.exe -S $ncnnSource -B $build -G Ninja '-DCMAKE_BUILD_TYPE=Release' "-DCMAKE_INSTALL_PREFIX=$sdk" `
+    '-DNCNN_VERSION=20261020' '-DNCNN_VULKAN=ON' '-DNCNN_SHARED_LIB=ON' '-DNCNN_BUILD_EXAMPLES=OFF' `
+    '-DNCNN_BUILD_TOOLS=OFF' '-DNCNN_BUILD_BENCHMARK=OFF' '-DNCNN_AVX=OFF'
+if ($LASTEXITCODE) { throw 'ncnn Vulkan configuration failed.' }
+& cmake.exe --build $build --target install --parallel 6
+if ($LASTEXITCODE) { throw 'ncnn Vulkan build failed.' }
 $obj = Join-Path $Cache 'sdv-ncnn.obj'
 $exe = Join-Path $Destination 'sdv-ncnn.exe'
-& cl.exe /nologo /O2 /EHsc /std:c++17 /MD /Brepro "/Fo$obj" "/I$sdk/x64/include/ncnn" (Join-Path $repo 'native/ncnn/sdv-ncnn.cpp') /link "/OUT:$exe" "$sdk/x64/lib/ncnn.lib" /Brepro
+& cl.exe /nologo /O2 /EHsc /std:c++17 /MD /Brepro "/Fo$obj" "/I$sdk/include/ncnn" (Join-Path $repo 'native/ncnn/sdv-ncnn.cpp') /link "/OUT:$exe" "$sdk/lib/ncnn.lib" /Brepro
 if ($LASTEXITCODE -ne 0) { throw 'ncnn bridge compilation failed.' }
-Copy-Item -LiteralPath "$sdk/x64/bin/ncnn.dll" -Destination $Destination
+Copy-Item -LiteralPath "$sdk/bin/ncnn.dll" -Destination $Destination
 Copy-Item -LiteralPath (Join-Path $repo 'licenses/tencent__ncnn.txt') -Destination $Destination
+Copy-Item -LiteralPath "$ncnnSource/glslang/LICENSE.txt" -Destination (Join-Path $Destination 'glslang-LICENSE.txt')
 # The existing bundled NudeNet detector is also needed for Vulkan preview censoring.
 $converter = Get-Sdk 'pnnx/pnnx' 'pnnx-20261020-windows' 'e4f91348a399a0060a6e7dd323d40427e1cbdcab67469cf1904b5d09b23606c5'
 $nudeSource = Join-Path $repo 'models/nudenet/best.onnx'
@@ -81,7 +105,6 @@ if ($IncludeWeights -or $IncludeCharacterWeights) {
         $model = Get-Asset "$modelBase/model.onnx" 'wd-vit-v3.onnx' $hashModel
         $tags = Get-Asset "$modelBase/selected_tags.csv" 'selected_tags.csv' $hashTags
     }
-    $converter = Get-Sdk 'pnnx/pnnx' 'pnnx-20261020-windows' 'e4f91348a399a0060a6e7dd323d40427e1cbdcab67469cf1904b5d09b23606c5'
     $work = Join-Path $Cache 'wd-vit-v3'
     [IO.Directory]::CreateDirectory($work) | Out-Null
     if (-not [IO.File]::Exists("$work/wd.ncnn.bin")) {

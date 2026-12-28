@@ -243,7 +243,7 @@ final class EngineClient(val supervisor: EngineSupervisor):
   * (the scala-torch worker 0.1.0 rejects unknown load parameters) still load. Every engine defaults the same way. */
 private[engine] object LoadModelWire:
   private val defaults = Seq("vae_slicing" -> ujson.Bool(false), "fp8_storage" -> ujson.Bool(false),
-    "vae_auto" -> ujson.Bool(true), "vae_fp16" -> ujson.Bool(false))
+    "vae_auto" -> ujson.Bool(true), "vae_fp16" -> ujson.Bool(false), "component_paths" -> ujson.Obj())
   def json(req: LoadModelRequest): ujson.Value =
     Json.toJs(req) match
       case obj: ujson.Obj =>

@@ -107,12 +107,15 @@ final class SettingsDialog(owner: Stage, initial: Settings, initialTab: Int = 0,
     ModelDirs(l("Checkpoints"), l("VAE"), l("LoRA"), l("ControlNet"), l("Embeddings"), l("Upscalers"), l("Face restore"),
       l("SVD"), l("Zero123"), l("PhotoMaker"))
 
+  private val components = Option.when(availableBackends.contains("vulkan"))(
+    new ModelComponentPane(owner, initial.vulkanComponents))
   private val modelsTab =
     val right = new VBox(8, folderList, W.hbox(6, addBtn, removeBtn))
     VBox.setVgrow(folderList, Priority.ALWAYS)
     val h = new HBox(10, kindList, right)
     HBox.setHgrow(right, Priority.ALWAYS)
     val v = new VBox(10, h, a1111Btn)
+    components.foreach(c => v.getChildren.add(c.pane))
     VBox.setVgrow(h, Priority.ALWAYS)
     v.setPadding(new Insets(12))
     new Tab("Model folders", v)
@@ -174,7 +177,8 @@ final class SettingsDialog(owner: Stage, initial: Settings, initialTab: Int = 0,
     if availableBackends.contains("vulkan") then
       form.add("Vulkan GPU", vulkanDevice,
         "Choose an adapter or type its name or ID (such as Vulkan0). Auto uses the worker default. Restart the engine to apply.")
-      form.add("Precision", W.combo(FXCollections.observableArrayList("fp16", "bf16", "fp32"), dtype), "Checkpoint weight precision")
+      form.add("Precision", W.combo(FXCollections.observableArrayList("fp16", "bf16", "fp32"), dtype),
+        "fp16 keeps the original weight formats for split models, including quantized GGUF.")
         .add("VRAM mode", W.indexCombo(VramModes.Modes.map(_._2), vramIndex),
           "GPU keeps weights on the selected adapter. Model offload stages from RAM. Sequential offload streams from disk. Auto chooses placement from available memory.")
         .full(W.check("Decode the VAE in tiles", vaeTiling))
@@ -291,7 +295,7 @@ final class SettingsDialog(owner: Stage, initial: Settings, initialTab: Int = 0,
     })
     val r = d.showAndWait()
     if r.isPresent && r.get == ButtonType.OK then
-      val vulkan = initial.copy(dtype = dtype.get,
+      val vulkan = initial.copy(dtype = dtype.get, vulkanComponents = components.fold(initial.vulkanComponents)(_.paths),
         vramMode = if vramIndex.get == VramModes.index(initial.vramMode) then initial.vramMode else VramModes.Modes(vramIndex.get)._1,
         vaeTiling = vaeTiling.get, vaeAuto = vaeAuto.get, vaeFp16 = vaeFp16.get, fp8Storage = fp8Storage.get, hfOffline = hfOffline.get)
       val engine = SettingsDialog.engineSettings(vulkan, availableBackends, vulkanDevice.getEditor.getText) {

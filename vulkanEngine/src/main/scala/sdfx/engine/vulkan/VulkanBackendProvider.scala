@@ -15,8 +15,9 @@ final class VulkanBackendProvider extends EngineBackendProvider:
       codeSource.getParent.getParent.resolve("vulkan")
     }
     val runtime = packaged.getOrElse(home.root.toAbsolutePath.resolve("vulkan")).normalize()
-    val sourceBuild = packaged.isEmpty && !Files.isDirectory(runtime) &&
-      Files.isRegularFile(home.root.resolve("build.sbt"))
+    val project = Option.when(Files.isRegularFile(codeSource) && codeSource.getParent.endsWith("target"))(
+      codeSource.getParent.getParent).getOrElse(home.root)
+    val sourceBuild = packaged.isEmpty && !Files.isDirectory(runtime) && Files.isRegularFile(project.resolve("build.sbt"))
     val javaExe = if sourceBuild then Paths.get(sys.props("java.home"), "bin", "java.exe") else runtime.resolve("jre/bin/java.exe")
     if dryRun then
       val exe = if sys.props("os.name").startsWith("Windows") then "java.exe" else "java"
@@ -27,9 +28,9 @@ final class VulkanBackendProvider extends EngineBackendProvider:
         .getOrElse(throw IllegalArgumentException("JVM dry-run worker missing from classpath"))
       return EngineLaunch(Seq(java.toString, "-Djava.awt.headless=true", "-cp", cp, "sdfx.engine.JvmDryRunWorker"),
         home.root.toAbsolutePath.normalize())
-    val jar = if sourceBuild then home.root.resolve("target/vulkan-worker.jar") else runtime.resolve("vulkan-worker.jar")
+    val jar = if sourceBuild then project.resolve("target/vulkan-worker.jar") else runtime.resolve("vulkan-worker.jar")
     val libraries = if sourceBuild then environment.get("SDFX_VULKAN_LIBRARY_DIR").map(Path.of(_))
-      .getOrElse(home.root.resolve("target/vulkan-upstream/bin")).toAbsolutePath else runtime.resolve("bin")
+      .getOrElse(project.resolve("target/vulkan-upstream/bin")).toAbsolutePath else runtime.resolve("bin")
     require(Files.isRegularFile(javaExe), s"Vulkan Java 25 runtime missing: $javaExe")
     require(Files.isRegularFile(jar), s"Vulkan worker missing: $jar")
     require(Files.isDirectory(libraries), s"Vulkan native library directory missing: $libraries")

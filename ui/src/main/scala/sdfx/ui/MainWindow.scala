@@ -11,7 +11,7 @@ import javafx.scene.layout.{BorderPane, StackPane, VBox}
 import javafx.stage.{Screen, Stage}
 import javafx.util.Duration
 import sdfx.core.gallery.GalleryItem
-import sdfx.core.model.ExtendedStyle
+import sdfx.core.model.{DiffusionProfile, ExtendedStyle}
 import sdfx.core.modelcards.{CardId, LocalPreviewFiles}
 import sdfx.core.infotext.HardwareInfo
 import sdfx.core.plugins.api.Plugin
@@ -223,10 +223,7 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
     () => preview.currentPath.flatMap(sdfx.core.png.PngMetadata.readParameters),
     (mode, text, checkpoint) => {
       select(mode)
-      restore(text)
-      if sdfx.core.infotext.Infotext.parse(text).get("Model").forall(_.isEmpty) then
-        services.catalog.findCheckpoint(checkpoint.toString).filter(_.name != model.checkpoint.get)
-          .foreach(entry => loadCheckpoint(entry.name))
+      restore(text, Some(checkpoint.toString))
     })
   private val scrambleSession = new ScrambleSessionPane(services.imageScrambleSession, () => ctx.imageAccessChanged())
   private val scrambleBatch = new ScrambleBatchPane(stage)
@@ -350,12 +347,23 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
   def activeMode: Mode = Option(tabs.getSelectionModel.getSelectedItem).flatMap(modeOf).getOrElse(lastMode)
   def select(mode: Mode): Unit = tabs.getSelectionModel.select(modeTabs(mode))
 
-  private val rightSplit = new SplitPane(preview.imageNode, preview.infoNode)
+  private val rightSplit = new SplitPane(preview.imageNode)
   rightSplit.setOrientation(Orientation.VERTICAL)
   rightSplit.getStyleClass.add("right-split")
   SplitPane.setResizableWithParent(preview.infoNode, false)
   preview.infoNode.setMinHeight(96)
-  private val rightBox = new VBox(rightSplit, gallery.node)
+  // Preserve the user's divider even while the parameter editor is out of the split.
+  private var detailDivider = initial.dividers.get("right").flatMap(_.headOption)
+  preview.detailsOpen.addListener((_, _, open) =>
+    if open then
+      rightSplit.getItems.add(preview.infoNode)
+      val h = rightSplit.getHeight.max(240)
+      rightSplit.setDividerPositions(detailDivider.getOrElse((h - 120) / h))
+    else
+      detailDivider = rightSplit.getDividerPositions.headOption
+      rightSplit.getItems.remove(preview.infoNode)
+  )
+  private val rightBox = new VBox(rightSplit, preview.actionNode, gallery.node)
   VBox.setVgrow(rightSplit, javafx.scene.layout.Priority.ALWAYS)
   private val mainSplit = new SplitPane(tabs, rightBox)
   mainSplit.getStyleClass.add("main-split")
@@ -578,7 +586,7 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
           val target = services.catalog.findCheckpoint(style.checkpoint)
             .getOrElse(throw new IllegalArgumentException(s"Extended style checkpoint not found: ${style.checkpoint}"))
           if ModelSelectionPolicy.needsCheckpoint(target.path, services.supervisor.loadedModel.map(_.path), uncertain) then
-            services.loadCheckpoint(style.checkpoint)
+            services.loadCheckpoint(style.checkpoint, vae = Some(targetVae))
         // Compare with the actual worker response, not optimistic UI selection.
         val targetPath = Option.when(targetVae != "Automatic" && targetVae != "None") {
           services.catalog.findVae(targetVae).getOrElse(throw new IllegalArgumentException(s"Extended style VAE not found: $targetVae")).path
@@ -663,6 +671,10 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
   progress.state.addListener((_, _, _) => refreshChip())
 
   private def refreshChip(): Unit =
+    // A 75-token CLIP chunk is misleading for split models with a different text encoder.
+    // Use the loaded model here so changes made by MCP also update both prompt editors.
+    val clip = services.supervisor.loadedModel.forall(m => DiffusionProfile.find(m.kind, m.name).isEmpty)
+    panels.values.foreach(_.prompts.setClipCounterVisible(clip))
     val st = services.supervisor.state match
       case EngineState.Busy if !progress.get.running && loading.isEmpty =>
         services.supervisor.hello.map(EngineState.Ready(_)).getOrElse(EngineState.Busy)
@@ -875,7 +887,9 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
     else ""
     ctx.info(s"Sent to ${mode.label}$corridorNotice")
 
-  def restore(infotext: String): Unit =
+  def restore(infotext: String): Unit = restore(infotext, None)
+
+  private def restore(infotext: String, fallbackModel: Option[String]): Unit =
     val parsed = sdfx.core.infotext.Infotext.parse(infotext)
     noticeHardware(infotext)
     val corridor = sdfx.plugins.CorridorCrawlerPlugin.replay(parsed.fields)
@@ -891,11 +905,12 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
         case Some(value) => model.vae.set(value); ""
         case None => s" · VAE '$requested' was not found; current selection retained"
     }.getOrElse("")
-    val parsedModel = sdfx.core.infotext.Infotext.parse(infotext).get("Model").filter(_.nonEmpty)
+    val parsedModel = parsed.get("Model").filter(_.nonEmpty).orElse(fallbackModel)
     val corridorNotice = if corridor.nonEmpty then " · Corridor Crawler: select the initial image again; custom prefabs must also be selected again" else ""
     parsedModel.flatMap(services.catalog.findCheckpoint).filter(_.name != model.checkpoint.get) match
       case Some(e) =>
-        loadCheckpoint(e.name)
+        val restored = parsed.get("VAE").flatMap(services.catalog.findVae).map(_.name)
+        startCheckpointLoad(e.name, restoring = true, restoredVae = restored)
         ctx.info(s"Parameters restored · switching checkpoint to ${e.name}$vaeNotice$corridorNotice")
       case None =>
         val modelNotice = parsedModel.filter(name => services.catalog.findCheckpoint(name).isEmpty)
@@ -1035,13 +1050,47 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
     startCheckpointLoad(name)
     ()
 
-  private def startCheckpointLoad(name: String): Long =
+  // Follow model defaults only for controls that still have their previous suggested value.
+  // In particular, never reset a custom aspect ratio or a restored generation on startup.
+  private var suggested = Option.empty[DiffusionProfile.Sampling]
+  private var previousTransformer = false
+  private def followModel(m: sdfx.core.protocol.LoadedModel, startup: Boolean): Unit =
+    val next = DiffusionProfile.sampling(m.kind, m.name)
+    if next.nonEmpty || suggested.nonEmpty then
+      val standard = DiffusionProfile.Sampling(20, 7, 512, "DPM++ 2M")
+      val before = suggested.getOrElse(standard)
+      val after = next.getOrElse(standard)
+      vms.foreach { (mode, vm) =>
+        if !startup || !initial.params.contains(mode.key) then
+          if vm.sampler.get == before.sampler then vm.sampler.set(after.sampler)
+          if vm.cfgScale.get == before.cfg then vm.cfgScale.set(after.cfg)
+          if vm.steps.get == before.steps then vm.steps.set(after.steps)
+          if mode == Mode.Txt2Img && vm.width.get == before.side && vm.height.get == before.side then
+            vm.width.set(after.side)
+            vm.height.set(after.side)
+      }
+    suggested = next
+    previousTransformer = DiffusionProfile.find(m.kind, m.name).nonEmpty
+    topBar.refreshCheckpoint()
+
+  private def startCheckpointLoad(name: String, restoring: Boolean = false, restoredVae: Option[String] = None): Long =
     val attempt = checkpointLoadRecovery.beginCheckpoint()
     model.checkpoint.set(name)
     val id = beginLoad(name)
-    Fx.onFx(modelSelectionQueue.submit(services.loadCheckpoint(name))) { m =>
+    val currentVae = model.vae.get
+    val revision = vaeSelectionRevision.current
+    Fx.onFx(modelSelectionQueue.submit(services.loadCheckpoint(name, vae = restoredVae))) { m =>
       if !disposed then
         endLoad(id)
+        if checkpointLoadRecovery.currentEpoch == attempt && model.checkpoint.get == name then
+          val resetDecoder = previousTransformer || DiffusionProfile.find(m.kind, m.name).nonEmpty
+          if resetDecoder && vaeSelectionRevision.unchanged(revision, currentVae, model.vae.get) then
+            model.vae.set(restoredVae.getOrElse("Automatic"))
+          if restoring then
+            suggested = DiffusionProfile.sampling(m.kind, m.name)
+            previousTransformer = DiffusionProfile.find(m.kind, m.name).nonEmpty
+            topBar.refreshCheckpoint()
+          else followModel(m, false)
         ctx.success(f"Loaded ${m.name}%s (${m.kind}%s) in ${m.loadedMs / 1000.0}%.1f s")
     } { e =>
       if !disposed then
@@ -1088,9 +1137,10 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
   def startEngine(onReady: () => Unit = () => ()): Unit =
     refreshChip()
     Fx.onFx(services.startAsync()) { hello =>
-      services.supervisor.loadedModel.foreach(m =>
+      services.supervisor.loadedModel.foreach { m =>
         model.checkpoint.set(services.catalog.findCheckpoint(m.path).map(_.name).getOrElse(m.name))
-      )
+        followModel(m, true)
+      }
       refreshChip()
       updateBanner()
       statusBar.log(s"[ui] engine ready: ${hello.device}${if hello.dryRun then " (dry run)" else ""}")
@@ -1129,7 +1179,8 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
             services.resetGallery()
             reloadGallery()
             imageBrowser.build()
-          val engineChanged = s.vulkanDevice != before.vulkanDevice || s.engineBackend != before.engineBackend || s.scalaTorchClasspath != before.scalaTorchClasspath ||
+          val engineChanged = s.vulkanDevice != before.vulkanDevice || s.vulkanComponents != before.vulkanComponents ||
+            s.engineBackend != before.engineBackend || s.scalaTorchClasspath != before.scalaTorchClasspath ||
             s.scalaTorchModel != before.scalaTorchModel || s.scalaTorchScheduler != before.scalaTorchScheduler ||
             s.scalaTorchJava != before.scalaTorchJava || s.scalaTorchUnetDevice != before.scalaTorchUnetDevice ||
             s.scalaTorchCudnnDir != before.scalaTorchCudnnDir || s.scalaTorchVramLimitMb != before.scalaTorchVramLimitMb ||
@@ -1206,7 +1257,8 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
   // ---- window state ------------------------------------------------------------------------------------
   def show(): Unit =
     AppIcon.apply(stage)
-    stage.setTitle(s"Stable Diffusion NUI${if services.dryRun then " (dry run)" else ""}")
+    val product = if sdfx.engine.EngineSelection.availableBackends == Vector("vulkan") then "Stable Diffusion Vulkan NUI" else "Stable Diffusion NUI"
+    stage.setTitle(s"$product${if services.dryRun then " (dry run)" else ""}")
     stage.setScene(scene)
     stage.setMinWidth(1280)
     stage.setMinHeight(800)
@@ -1229,8 +1281,6 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
       val divider = initial.dividers.get("main").flatMap(_.headOption).getOrElse(0.42)
       if mainSplit.getItems.contains(rightBox) then mainSplit.setDividerPositions(divider)
       else comparisonDivider = divider
-      val hh = rightSplit.getHeight
-      if hh > 200 then rightSplit.setDividerPositions(initial.dividers.get("right").flatMap(_.headOption).getOrElse((hh - 160) / hh))
     var settling = true
     val settle = new javafx.animation.PauseTransition(Duration.seconds(1.5))
     settle.setOnFinished(_ => settling = false)
@@ -1280,7 +1330,8 @@ final class MainWindow(val stage: Stage, val services: AppServices, initial: UiS
         stage.getHeight,
         stage.isMaximized
       ),
-      dividers = Map("main" -> (if mainSplit.getItems.contains(rightBox) then mainSplit.getDividerPositions.toSeq else Seq(comparisonDivider)), "right" -> rightSplit.getDividerPositions.toSeq),
+      dividers = Map("main" -> (if mainSplit.getItems.contains(rightBox) then mainSplit.getDividerPositions.toSeq else Seq(comparisonDivider)),
+        "right" -> rightSplit.getDividerPositions.headOption.orElse(detailDivider).toSeq),
       selectedTab = selected,
       params = Mode.values.map(m => m.key -> vms(m).snapshot).toMap,
       variationEnabled = Mode.values.map(m => m.key -> vms(m).variationEnabled.get).toMap,

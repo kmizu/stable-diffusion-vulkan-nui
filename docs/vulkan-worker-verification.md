@@ -1,6 +1,35 @@
-# Windows Vulkan inference verification — 2026-11-26
+# Windows Vulkan inference verification
 
+## Windows v0.71 — model profiles and progressive disclosure
 
+The Windows x64 build used JDK 25.0.5, sbt 2.0.12, Visual Studio 2026 and glslc from Vulkan SDK 1.4.328.1. The native build enabled SD_VULKAN, disabled both SD_CUDA and GGML_CUDA and compiled ncnn 20261020 with Vulkan. The ZIP SHA-256 is `03a01fc6bc391d39827c477d5ac5b1f70e4b9062c4baca684d864dc17659ec6f`. After extraction, the launcher, both JARs, stable-diffusion.dll, ncnn.dll and ggml-vulkan.dll matched the staging files. Package inspection found no CUDA, PyTorch, Python or ONNX Runtime binaries.
+
+An earlier local build loaded ggml-vulkan.dll but omitted stable-diffusion.cpp's Vulkan kernels. The MOSS Qwen3.5 INT8 ConvRot encoder then crashed in ggml-vulkan even in a fresh worker. Switching the storage mode did not help. Enabling the sd.cpp shader build fixed that reproduction. The build now checks for the ConvRot and linear INT8 registrations in the DLL. The corrected DLL SHA-256 is `3fce74b936d447f3d55d5f82517e320f990a816ea594bc2c59845548df0edd51`.
+
+The extracted launcher used MCP stdio with a fresh home, only Windows and System32 on PATH, and CUDA_VISIBLE_DEVICES set to -1. The server reported `cuda=false` and `Vulkan0: NVIDIA GeForce RTX 3090`. During Anima inference the worker loaded ggml-vulkan.dll, vulkan-1.dll, ggml's host libraries and stable-diffusion.dll. No CUDA library appeared in the worker process.
+
+To repeat one launch from the repository with PowerShell 7.2 or later, specify your own executable and checkpoint paths. The script creates a new home in `outputs/vulkan-package-checks` and reports the generated image path. Inspect the image as well as the reported family and settings.
+
+```powershell
+.\scripts\dev\check_vulkan_package.ps1 -Executable C:\apps\SDV-NUI\SDV-NUI.exe -Checkpoint D:\models\checkpoints\anima-base-v1.0.safetensors -Family Anima
+```
+
+The worker-level tests used seed 7025 and a red fox among white flowers. Anima Base v1.0, Anima Aesthetic v1.1, MOSS-Image SFT INT8 ConvRot, Z-Image Turbo Q4_K and FLUX.2 Klein 4B Q4_0 produced 512 × 512 images. SD1.5 animekawa_v10 ran at 448 × 448 and SDXL animagine-xl-3.1 at 640 × 640. The images were inspected for recognizable subjects and color. A missing Anima encoder failed before replacing the loaded model. A subsequent Automatic VAE selection retained the original model token.
+
+The final extracted executable ran the following sequence over one MCP stdio connection with no engine restart. The first request specified the unloaded Z-Image checkpoint in `txt2img`, omitting sampler, steps and CFG. The other requests used `set_model`. The client checked the loaded family, component filenames, PNG dimensions and infotext. All six images showed the requested fox in a forest. The SDXL image placed a small fox facing away among bright trees.
+
+| Checkpoint | Side | Euler steps | CFG | Components |
+| --- | ---: | ---: | ---: | --- |
+| Z-Image Turbo Q4_K | 512 | 9 | 1 | Qwen3 4B Instruct 2507 Q4_K_M and ae |
+| Anima Base v1.0 | 512 | 20 | 4 | Qwen3 0.6B Base and Qwen Image VAE |
+| animekawa_v10 | 512 | 12 | 6 | SD1.5 single file |
+| animagine-xl-3.1 | 640 | 12 | 5 | SDXL single file |
+| FLUX.2 Klein 4B Q4_0 | 512 | 4 | 1 | Explicit Qwen3 4B Instruct 2507 Q4_K_M and FLUX.2 VAE paths |
+| MOSS-Image SFT INT8 ConvRot | 512 | 10 | 3 | Qwen3.5 9B INT8 ConvRot, FLUX.2 VAE and external tokenizer |
+
+The PowerShell check above also generated an Anima Aesthetic v1.1 image with eight steps. The Japanese desktop launched from the same extracted package and generated Anima Base v1.0 at 512 × 512, Euler, 12 steps and CFG 4. The packaged ncnn executable ran the converted NudeNet detector on Vulkan. A zero-valued RGB tensor at 320 × 320 produced 46,200 float outputs. This checks the runtime and model shape, without measuring detection accuracy.
+
+The initial aggregate test caught two outdated expectations for a Windows path and new protocol field. After correction, the protocol/settings, worker, UI, engine and MCP reruns reported 855 passing tests and 13 skips. The final estimate-pane adjustment passed a further 17 UI tests. The JavaFX checks exercised the English and Japanese generation forms, expanding and collapsing the secondary controls, component overrides, cancellation and automatic selection. See [model families](vulkan-parity.md#model-families) for unverified combinations.
 
 
 ## Windows v0.70 — Multi-Concept T2I-Zero

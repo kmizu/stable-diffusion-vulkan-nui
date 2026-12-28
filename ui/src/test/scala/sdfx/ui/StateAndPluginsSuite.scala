@@ -118,6 +118,10 @@ class StateAndPluginsSuite extends munit.FunSuite:
       fail("Hidden conventional engine fields were evaluated")
     }
     assertEquals(SettingsMerge(original, saved), original.copy(vulkanDevice = Some("Vulkan1")))
+    val paths = Map("anima" -> Map("llm" -> "D:/models/encoder.gguf"))
+    val paired = SettingsMerge(original, saved.copy(vulkanComponents = paths))
+    assertEquals(paired.vulkanComponents, paths)
+    assertEquals(SettingsMerge(paired, saved).vulkanComponents, Map.empty[String, Map[String, String]])
     val automatic = sdfx.ui.view.SettingsDialog.engineSettings(saved, Seq("vulkan"), "auto")(saved)
     assertEquals(automatic, original)
   }

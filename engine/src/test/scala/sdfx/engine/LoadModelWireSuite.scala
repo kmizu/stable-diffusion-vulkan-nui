@@ -3,7 +3,7 @@ package sdfx.engine
 import sdfx.core.protocol.LoadModelRequest
 
 final class LoadModelWireSuite extends munit.FunSuite:
-  private val added = Set("vae_slicing", "fp8_storage", "vae_auto", "vae_fp16")
+  private val added = Set("vae_slicing", "fp8_storage", "vae_auto", "vae_fp16", "component_paths")
 
   test("default-valued keys added after protocol v1 are not sent, so older workers still load") {
     val js = LoadModelWire.json(LoadModelRequest("m.safetensors")).obj
@@ -14,7 +14,8 @@ final class LoadModelWireSuite extends munit.FunSuite:
 
   test("a non-default value is still sent so an engine that cannot honour it says so") {
     val js = LoadModelWire.json(LoadModelRequest("m.safetensors", fp8Storage = true, vaeAuto = false,
-      vaeFp16 = true, vaeSlicing = true)).obj
+      vaeFp16 = true, vaeSlicing = true, componentPaths = Map("anima" -> Map("llm" -> "custom.gguf")))).obj
+    assertEquals(js("component_paths")("anima")("llm").str, "custom.gguf")
     assertEquals(added.filter(js.contains), added)
     assertEquals(js("vae_auto").bool, false)
     assertEquals(js("fp8_storage").bool, true)

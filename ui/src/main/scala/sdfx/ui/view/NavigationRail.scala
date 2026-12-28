@@ -13,13 +13,8 @@ import scala.jdk.CollectionConverters.*
   */
 final class NavigationRail(tabs: TabPane):
   private val createIds = Set("txt2img", "img2img", "inpaint")
-  private val workspaceTabIds = Set(
-    "png-info-tab", "extras-tab", "comparison-tab", "image-browser-tab",
-    "panorama-tab-page", "styles-editor-tab", "prompt-tools-tab"
-  )
-  private val workspaceNames = Set(
-    "PNG Info", "Extras", "Comparison", "Image Browser", "Panorama", "Styles", "Prompt Tools"
-  )
+  private val workspaceTabIds = Set("png-info-tab", "extras-tab", "comparison-tab", "image-browser-tab")
+  private val workspaceNames = Set("PNG Info", "Extras", "Comparison", "Image Browser")
 
   private var collapsed = false
   private var moreExpanded = false
@@ -54,6 +49,7 @@ final class NavigationRail(tabs: TabPane):
   private val moreToggle = new Button()
   moreToggle.setId("nav-more-tools-toggle")
   moreToggle.setGraphic(moreHeaderContent)
+  W.tip(moreToggle, "More tools")
   moreToggle.setMaxWidth(Double.MaxValue)
   moreToggle.getStyleClass.add("nav-more-toggle")
   moreToggle.setOnAction(_ => setMoreExpanded(!moreExpanded))

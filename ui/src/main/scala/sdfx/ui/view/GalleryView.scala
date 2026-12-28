@@ -4,7 +4,7 @@ import javafx.geometry.{Insets, Orientation, Pos}
 import javafx.scene.control.*
 import javafx.scene.image.{Image, ImageView}
 import javafx.scene.input.{ClipboardContent, KeyCode, TransferMode}
-import javafx.scene.layout.{Priority, StackPane, VBox}
+import javafx.scene.layout.{Priority, Region, StackPane, VBox}
 import javafx.stage.FileChooser
 import javafx.util.StringConverter
 import sdfx.core.gallery.GalleryItem
@@ -158,9 +158,13 @@ final class GalleryView(ctx: UiContext, vm: GalleryVM, actions: ImageActions, on
     override def fromString(s: String): String = s
   )
   generationChoice.valueProperty.bindBidirectional(vm.selectedGeneration)
-  generationChoice.setPrefWidth(190)
+  generationChoice.setPrefWidth(178)
+  generationChoice.visibleProperty.bind(javafx.beans.binding.Bindings.size(vm.generations).greaterThan(1))
+  generationChoice.managedProperty.bind(generationChoice.visibleProperty)
   W.tip(generationChoice, "Choose a generation from this session to view and save all of its individual images")
   val saveZipButton = new Button("Save ZIP…")
+  saveZipButton.visibleProperty.bind(vm.selectedGeneration.isNotEmpty)
+  saveZipButton.managedProperty.bind(saveZipButton.visibleProperty)
   private var exporting = false
   private def refreshExport(): Unit =
     saveZipButton.setDisable(exporting || vm.selectedGenerationPaths.isEmpty)
@@ -198,10 +202,17 @@ final class GalleryView(ctx: UiContext, vm: GalleryVM, actions: ImageActions, on
   updateCount()
 
   val node: VBox =
-    val header = W.hbox(8, W.label("Gallery", "pane-title"), count, generationChoice, saveZipButton, W.spacer(), W.hgrow(search))
+    val title = W.label("Gallery", "pane-title")
+    Seq(title, count, saveZipButton).foreach(_.setMinWidth(Region.USE_PREF_SIZE))
+    val header = W.hbox(8, title, count, generationChoice, saveZipButton, W.spacer(), W.hgrow(search))
+    search.setPrefWidth(136)
+    search.setMinWidth(60)
     search.setMaxWidth(280)
     val v = new VBox(8, header, list)
     v.getStyleClass.add("gallery-box")
+    // Keep search available even if a filter hides every result.
+    v.visibleProperty.bind(javafx.beans.binding.Bindings.isNotEmpty(vm.items))
+    v.managedProperty.bind(v.visibleProperty)
     v.setPadding(new Insets(8, 12, 10, 12))
     VBox.setVgrow(list, Priority.ALWAYS)
     v

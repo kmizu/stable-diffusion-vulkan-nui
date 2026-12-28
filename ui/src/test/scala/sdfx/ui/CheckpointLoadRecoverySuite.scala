@@ -7,6 +7,34 @@ class CheckpointLoadRecoverySuite extends munit.FunSuite:
   private def refusal = EngineError(Protocol.ErrorCodes.Unsupported,
     "fp8_storage needs the 'gpu' VRAM mode; auto cannot confirm it with the current free VRAM. Unload the current model and retry auto, or explicitly request gpu mode.").markWorkerResponse()
 
+  private val missing = "Anima requires Qwen3 0.6B Base (e.g. qwen_3_06b_base.safetensors). " +
+    "Choose the file in Settings → Model folders → Model components → Anima."
+  private val ambiguous = "Multiple files match FLUX.1 VAE. " +
+    "Choose one in Settings → Model folders → Model components → Z-Image / Turbo."
+
+  test("missing and ambiguous Vulkan companion files are refused before replacing the previous model") {
+    val gate = new CheckpointLoadRecovery
+    val attempt = gate.beginCheckpoint()
+    Seq(missing, ambiguous).foreach { message =>
+      val error = EngineError(Protocol.ErrorCodes.InvalidParams, message).markWorkerResponse()
+      assert(gate.shouldRestore(attempt, "B", "B", error))
+      assert(!gate.shouldRestore(attempt, "B", "C", error))
+    }
+    gate.beginCheckpoint()
+    assert(!gate.shouldRestore(attempt, "B", "B", EngineError(Protocol.ErrorCodes.InvalidParams, missing).markWorkerResponse()))
+  }
+
+  test("companion recovery requires both a confirmed invalid_params response and a discovery error") {
+    val gate = new CheckpointLoadRecovery
+    val attempt = gate.beginCheckpoint()
+    assert(!gate.shouldRestore(attempt, "B", "B", EngineError(Protocol.ErrorCodes.InvalidParams, missing)))
+    assert(!gate.shouldRestore(attempt, "B", "B", EngineError("model_load_failed", ambiguous).markWorkerResponse()))
+    Seq("Anima requires more memory", "Multiple files match the checkpoint.",
+      "Other failure. Choose the file in Settings → Model folders → Model components → Anima.").foreach { message =>
+      assert(!gate.shouldRestore(attempt, "B", "B", EngineError(Protocol.ErrorCodes.InvalidParams, message).markWorkerResponse()))
+    }
+  }
+
   test("a VAE operation does not supersede the pending checkpoint refusal") {
     val gate = new CheckpointLoadRecovery
     val attempt = gate.beginCheckpoint()

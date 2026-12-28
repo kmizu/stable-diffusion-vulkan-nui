@@ -1,6 +1,6 @@
 package sdfx.ui.view
 
-import javafx.beans.property.StringProperty
+import javafx.beans.property.{SimpleBooleanProperty, StringProperty}
 import javafx.collections.{FXCollections, ObservableList, ListChangeListener}
 import javafx.geometry.Pos
 import javafx.scene.control.*
@@ -15,7 +15,10 @@ final class PromptEditor(ctx: UiContext, prompt: StringProperty, negative: Strin
                          promptStyles: ObservableList[String] = FXCollections.observableArrayList[String](),
                          manualLoras: ObservableList[LoraRef] = FXCollections.observableArrayList[LoraRef]()):
   val promptArea: TextArea = area(prompt, "Prompt — what you want to see (Ctrl+Enter to generate)", 4)
+  promptArea.setId(s"$modeKey-prompt")
   val negativeArea: TextArea = area(negative, "Negative prompt — what to avoid", 2)
+  private val clipCounterVisible = new SimpleBooleanProperty(true)
+  def setClipCounterVisible(value: Boolean): Unit = clipCounterVisible.set(value)
   negativeArea.setId(s"$modeKey-negative-prompt")
   private var lastFocused: TextArea = promptArea
   private val tagEditors = Seq(promptArea, negativeArea).map(a => new TagAutocomplete(a, ctx.tagDictionary))
@@ -47,6 +50,7 @@ final class PromptEditor(ctx: UiContext, prompt: StringProperty, negative: Strin
 
   private def withCounter(a: TextArea): StackPane =
     val counter = W.label(PromptEdit.tokenCounter(a.getText), "token-counter")
+    counter.visibleProperty.bind(clipCounterVisible)
     a.textProperty.addListener((_, _, t) => counter.setText(PromptEdit.tokenCounter(t)))
     W.tip(counter, "Approximate CLIP tokens / current 75-token chunk limit")
     counter.setMouseTransparent(true)
@@ -162,18 +166,7 @@ final class PromptEditor(ctx: UiContext, prompt: StringProperty, negative: Strin
   loraAddBtn.setGraphic(Icons.plus(13))
   loraAddBtn.setGraphicTextGap(4)
 
-  val toolbar: javafx.scene.layout.HBox = W.hbox(
-    6,
-    loraAddBtn,
-    W.button("Networks…", "Browse network previews")(openNetworks()),
-    W.button("Tags…", "Configure tag, wildcard, extra network and chant suggestions")(ctx.tagDictionary.configure()),
-    W.spacer(),
-    styleBox,
-    applyStyleButton,
-    saveStyleButton,
-    W.button("Styles…", "Edit styles, categories, extended presets and backups")(ctx.openStylesEditor())
-  )
-  private def loraButtonAnchor = toolbar.getChildren.get(0)
+  private def loraButtonAnchor: Button = loraAddBtn
 
   private val negativeSuggestions = W.button("Negative suggestions…", "Choose common terms to append to the negative prompt") {
     NegativeSuggestionPicker.create(ctx.stage).showAndWait().ifPresent { selected =>
@@ -192,6 +185,18 @@ final class PromptEditor(ctx: UiContext, prompt: StringProperty, negative: Strin
     }
   }
   negativeSuggestions.setId(s"$modeKey-negative-suggestions")
+
+  val toolbar: javafx.scene.layout.HBox = W.hbox(6,
+    W.button("Tags…", "Configure tag, wildcard, extra network and chant suggestions")(ctx.tagDictionary.configure()),
+    negativeSuggestions)
+  private val styles = W.hbox(6, W.hgrow(styleBox), applyStyleButton, saveStyleButton,
+    W.button("Styles…", "Edit styles, categories, extended presets and backups")(ctx.openStylesEditor()))
+  styleBox.setMinWidth(60)
+  private val tools = new VBox(6, toolbar, styles)
+  tools.setId(s"$modeKey-prompt-options")
+  private val header = W.hbox(6, W.label("Prompt", "card-title"), W.spacer(), loraAddBtn,
+    W.button("Networks…", "Browse network previews")(openNetworks()),
+    W.disclosure(s"$modeKey-prompt-options-toggle", "Prompt tools", tools))
 
   private def translated(area: TextArea, id: String): FlowPane =
     val pane = new FlowPane(5, 3)
@@ -245,7 +250,9 @@ final class PromptEditor(ctx: UiContext, prompt: StringProperty, negative: Strin
       manual.setManaged(!manualLoras.isEmpty)
     manualLoras.addListener((_: ListChangeListener.Change[? <: LoraRef]) => updateManual())
     updateManual()
-    val v = new VBox(6, withCounter(promptArea), translated(promptArea, s"$modeKey-prompt-translation"), withCounter(negativeArea), translated(negativeArea, s"$modeKey-negative-translation"), negativeSuggestions, toolbar, selected, manual)
-    v.getStyleClass.add("prompt-editor")
+    val v = new VBox(6, header, withCounter(promptArea), translated(promptArea, s"$modeKey-prompt-translation"),
+      withCounter(negativeArea), translated(negativeArea, s"$modeKey-negative-translation"), tools, selected, manual)
+    v.getStyleClass.addAll("card", "prompt-editor")
+    v.setPadding(new javafx.geometry.Insets(8, 14, 12, 14))
     W.tip(promptArea, "Ctrl+Up / Ctrl+Down change the attention weight of the selection or the word under the caret")
     v

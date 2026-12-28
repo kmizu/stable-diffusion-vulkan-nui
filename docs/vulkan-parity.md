@@ -2,6 +2,20 @@
 
 The Vulkan worker accepts JSON Lines protocol v1 requests. Its `hello.features` describes the running worker. The inventories below compare its handlers with `python/sdfx/server.py::QUEUED_TYPES` and `python/sdfx/hooks.py::KNOWN_HOOKS`. Some plugins run entirely in the desktop application.
 
+## Model families
+
+The desktop and MCP use the same worker. Its `hello.split_models` advertises the profile IDs in the [model setup table](WINDOWS_VULKAN.md#split-models). The worker probes the selected file's architecture through the native loader. Only the choice of variants within a family uses filename hints. The desktop keeps custom settings and restored parameters when applying defaults.
+
+| Family | Verified scope for this edition |
+| --- | --- |
+| SD1.5, SDXL | Single-file generation. The SD-specific command and extension results below apply to these families. |
+| Anima Base v1.0 and Aesthetic v1.1 | txt2img with Qwen3 0.6B Base and Qwen Image VAE, preview and automatic discovery |
+| Z-Image Turbo, FLUX.2 Klein 4B | GGUF txt2img with separate Qwen3 4B and family-specific VAE, preview |
+| MOSS-Image SFT | INT8 ConvRot txt2img with Qwen3.5 9B, external tokenizer and FLUX.2 VAE, preview |
+| FLUX.1, FLUX.2 Klein 9B, Qwen Image, non-Turbo Z-Image | Component profiles and sampling defaults implemented. GPU outputs remain unverified. |
+
+For these transformer families the worker uses the native automatic schedule and preserves mixed and quantized tensors at the default precision. SD U-Net graph hooks, SD ControlNet and textual inversion are rejected. A TAESD preview request uses the model VAE. Additional workflows such as img2img, Hires and LoRAs need per-family verification. Lumina 2 with Gemma 2 and custom compressed checkpoints are outside the supported set.
+
 ## Commands
 
 | Command | Implemented scope |
@@ -17,7 +31,8 @@ The Vulkan worker accepts JSON Lines protocol v1 requests. Its `hello.features` 
 | `merge_models`, `convert_model` | JVM safetensors checkpoint merge and conversion. |
 | `model_keyword`, `model_keyword_plan` | Check, save or delete mappings, explicitly install the upstream LoRA catalog, and preview batched prompt and adapter plans. |
 | `metadata_utils` | Reads and edits safetensors metadata in a new file. Validates source identity and payload hash before publication. |
-| `list_models`, `list_samplers`, `load_model`, `set_vae`, `unload`, `txt2img`, `img2img`, `system_info` | Model management, diffusion and diagnostics. See the [Windows Vulkan guide](WINDOWS_VULKAN.md) for supported settings and model families. |
+| `probe_model` | Reads the kind of a selected checkpoint without replacing the current model. MCP uses this for defaults before the first load. |
+| `list_models`, `list_samplers`, `load_model`, `set_vae`, `unload`, `txt2img`, `img2img`, `system_info` | Model management, diffusion and diagnostics. Optional `load_model.component_paths` maps profile IDs to named files. The response includes resolved `components`. An explicit VAE takes precedence over the profile. Automatic restores the paired decoder. MCP returns the selected component filenames. |
 
 The model loader supports external VAEs, checkpoint dtype, RAM or disk offload, FP8 diffusion-weight storage and VAE tiling. Generation can apply per-request LoRAs, named textual-inversion embeddings and one full-range balanced ControlNet. SD1.5 and SDXL ran each conditioning path on RTX 3090. On Radeon 780M, SD1.5 Canny in Diffusers and CompVis formats loaded all 340 tensors and produced identical pixels.
 

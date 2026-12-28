@@ -544,7 +544,10 @@ final class Generator(
         .getOrElse(throw EngineError(Protocol.ErrorCodes.InvalidParams, s"checkpoint not found: $name"))
       if !client.supervisor.loadedModel.exists(m => samePath(m.path, path)) then
         listener.onLog(s"loading checkpoint $name")
-        val m = await(client.loadModelOwned(EngineBackend.loadRequest(path, s), listener.interruptionOwner), timeouts.load, "load_model")
+        val initialVae = p.vae.map(_.trim).filter(_ => client.supervisor.hello.exists(_.splitModels.nonEmpty))
+          .filter(v => v.nonEmpty && v != "Automatic" && v != "None").flatMap(catalog.findVae).map(_.path)
+        val load = EngineBackend.loadRequest(path, s).copy(vaePath = initialVae)
+        val m = await(client.loadModelOwned(load, listener.interruptionOwner), timeouts.load, "load_model")
         catalog.rememberHash(m)
     }
     p.vae.map(_.trim).filter(_.nonEmpty).foreach { v =>
@@ -695,7 +698,8 @@ final class Generator(
     }
 
   private def usesNativeNsfw: Boolean =
-    client.supervisor.hello.forall(h => h.python.trim.isEmpty && !h.features.contains("vulkan_nsfw"))
+    EngineSelection.availableBackends != Vector("vulkan") &&
+      client.supervisor.hello.forall(h => h.python.trim.isEmpty && !h.features.contains("vulkan_nsfw"))
 
   private def nativeNsfwConfig(prep: PreparedGeneration): Option[NativeNsfwCensor.GenerationConfig] =
     if !usesNativeNsfw then None

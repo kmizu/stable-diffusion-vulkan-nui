@@ -98,6 +98,8 @@ lazy val ui = project
     assembly / assemblyJarName := "stable-diffusion-nui.jar",
     assembly / assemblyOutputPath := (ThisBuild / baseDirectory).value / "target" / "stable-diffusion-nui.jar",
     assembly / assemblyMergeStrategy := {
+      // The Vulkan worker uses ncnn. Keep the old ONNX reference implementation test-only.
+      case PathList("ai", "onnxruntime", _*)    => MergeStrategy.discard
       case PathList("META-INF", "services", _*) => MergeStrategy.concat
       case PathList("META-INF", _*)              => MergeStrategy.discard
       case x if x.endsWith("module-info.class")  => MergeStrategy.discard

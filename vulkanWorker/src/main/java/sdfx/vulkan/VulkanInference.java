@@ -41,13 +41,23 @@ public final class VulkanInference implements AutoCloseable {
         }
     }
     public record ModelOptions(String weights, String placement, String vae, String tensorTypes,
-                               String controlModel, List<Embedding> embeddings, String prediction, String tinyPreview) {
+                               String controlModel, List<Embedding> embeddings, String prediction, String tinyPreview,
+                               Map<String, String> components) {
+        public ModelOptions {
+            components = Map.copyOf(components);
+        }
         public ModelOptions(String weights, String placement, String vae, String tensorTypes, String controlModel,
                 List<Embedding> embeddings, String prediction) {
-            this(weights, placement, vae, tensorTypes, controlModel, embeddings, prediction, "");
+            this(weights, placement, vae, tensorTypes, controlModel, embeddings, prediction, "", Map.of());
         }
         public ModelOptions withTinyPreview(String path) {
-            return new ModelOptions(weights, placement, vae, tensorTypes, controlModel, embeddings, prediction, path);
+            return new ModelOptions(weights, placement, vae, tensorTypes, controlModel, embeddings, prediction, path, components);
+        }
+        public ModelOptions withTransformerComponents(Map<String, String> files) {
+            // Preserve quantized and mixed-precision tensors, including bundled encoders.
+            var storage = weights.equals("f16") ? "" : weights;
+            return new ModelOptions(storage, placement, files.getOrDefault("vae", vae), tensorTypes,
+                    controlModel, embeddings, prediction, tinyPreview, files);
         }
         public ModelOptions(String weights, String placement, String vae, String tensorTypes,
                             String controlModel, List<Embedding> embeddings) {
@@ -409,6 +419,30 @@ public final class VulkanInference implements AutoCloseable {
         load(model, deviceId, new ModelOptions(weightType, deviceId, "", "", "", List.of()));
     }
 
+    // A metadata-only context can run while a generation holds the main context lock.
+    private final Object probeLock = new Object();
+    public String probeFamily(Path path) {
+        synchronized (probeLock) {
+            return probeMetadata(path);
+        }
+    }
+
+    private String probeMetadata(Path path) {
+        ensureOpen();
+        try (var a = Arena.ofConfined()) {
+            var opt = newOptions("sd_ctx_opt_create");
+            try {
+                string(a, opt, "diffusion_model_path", path.toAbsolutePath().normalize().toString());
+                var output = a.allocate(ADDRESS);
+                check(call("sd_ctx_create", opt, output));
+                var probe = output.get(ADDRESS, 0);
+                try {
+                    return cString(ptr("sd_get_model_version_name", probe));
+                } finally { call("sd_ctx_free", probe); }
+            } finally { call("sd_opt_free", opt); }
+        }
+    }
+
     public synchronized void load(Path model, String deviceId, ModelOptions options) {
         ensureOpen();
         if (!Files.isRegularFile(model)) throw new IllegalArgumentException("Missing model file: " + model);
@@ -417,7 +451,14 @@ public final class VulkanInference implements AutoCloseable {
         try (var a = Arena.ofConfined()) {
             var opt = newOptions("sd_ctx_opt_create");
             try {
-                string(a, opt, "model_path", model.toAbsolutePath().normalize().toString());
+                var files = options.components();
+                boolean split = files.containsKey("llm") || files.containsKey("clip_l");
+                string(a, opt, split ? "diffusion_model_path" : "model_path",
+                        model.toAbsolutePath().normalize().toString());
+                for (var slot : List.of("llm", "clip_l", "clip_g", "t5xxl", "tokenizer")) {
+                    if (files.containsKey(slot))
+                        string(a, opt, slot.equals("tokenizer") ? slot : slot + "_path", files.get(slot));
+                }
                 string(a, opt, "backend", deviceId);
                 if (!options.prediction().isEmpty()) string(a, opt, "prediction", options.prediction());
                 if (!options.weights().isEmpty()) string(a, opt, "wtype", options.weights());
@@ -425,7 +466,8 @@ public final class VulkanInference implements AutoCloseable {
                 if (!options.tensorTypes().isEmpty()) string(a, opt, "tensor_type_rules", options.tensorTypes());
                 if (!options.vae().isEmpty()) {
                     string(a, opt, "vae_path", options.vae());
-                    check(call("sd_opt_set_bool", opt, a.allocateFrom("force_sdxl_vae_conv_scale"), true));
+                    if (files.isEmpty())
+                        check(call("sd_opt_set_bool", opt, a.allocateFrom("force_sdxl_vae_conv_scale"), true));
                 }
                 if (!options.tinyPreview().isEmpty()) {
                     string(a, opt, "taesd_path", options.tinyPreview());
@@ -544,7 +586,7 @@ public final class VulkanInference implements AutoCloseable {
                 applyConditioning(a, opt, conditioning);
                 check(call("sd_opt_set_float", opt, a.allocateFrom("sample.guidance.txt_cfg"), cfg));
                 string(a, opt, "sample.method", sampler);
-                string(a, opt, "sample.scheduler", scheduler);
+                if (!scheduler.isEmpty()) string(a, opt, "sample.scheduler", scheduler);
                 var result = a.allocate(ADDRESS);
                 var callback = progress == null ? NULL : LINKER.upcallStub(EVENT_HANDLER.bindTo(progress), PROGRESS, a);
                 call("sd_set_generation_progress_callback", ctx, callback, NULL);
@@ -993,8 +1035,10 @@ public final class VulkanInference implements AutoCloseable {
             unloadClipVision();
             if (!ctx.equals(NULL)) call("sd_ctx_free", ctx);
             ctx = NULL;
-            closed = true;
-            library.close();
+            synchronized (probeLock) {
+                closed = true;
+                library.close();
+            }
         }
     }
 }

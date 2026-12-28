@@ -139,6 +139,7 @@ object SettingsMerge:
       pythonExe = edited.pythonExe,
       engineBackend = edited.engineBackend,
       vulkanDevice = edited.vulkanDevice,
+      vulkanComponents = edited.vulkanComponents,
       scalaTorchClasspath = edited.scalaTorchClasspath,
       scalaTorchModel = edited.scalaTorchModel,
       scalaTorchScheduler = edited.scalaTorchScheduler,

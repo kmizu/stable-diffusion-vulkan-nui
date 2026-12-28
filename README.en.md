@@ -2,7 +2,9 @@
 
 **English** | [日本語](README.md)
 
-Launch `SDV-NUI.exe` on Windows and select your checkpoint directory and Vulkan GPU in Settings. SD1.5 and SDXL support txt2img, img2img, inpainting, hires, LoRA and ControlNet. The Java 25 worker calls stable-diffusion.cpp directly. The distribution runs without Python, PyTorch or CUDA.
+Extract the ZIP, launch `SDV-NUI.exe` on Windows and add a checkpoint directory in Settings. Choose a model at the top, enter a prompt, set the size and press Ctrl+Enter. Expand the model, batch, Hires or extension controls for more options. The Java 25 worker calls stable-diffusion.cpp directly. GPU inference uses Vulkan. The distribution runs without Python, PyTorch or CUDA. Bring your own generation weights.
+
+SD1.5 and SDXL support txt2img, img2img, inpainting, hires, LoRA and ControlNet. We also verified txt2img on Anima, Z-Image Turbo, MOSS-Image and FLUX.2 Klein 4B. The worker pairs diffusion models with nearby text encoders and VAEs. To specify your own paths, expand **Settings → Model folders → Model components**, select the family and reload the checkpoint.
 
 [Setup and build instructions](docs/WINDOWS_VULKAN.md) · [Feature porting status](docs/vulkan-parity.md)
 

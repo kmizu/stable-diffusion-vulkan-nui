@@ -2,7 +2,7 @@ package sdfx.ui.view
 
 import javafx.geometry.{Insets, Pos}
 import javafx.scene.control.*
-import javafx.scene.layout.{HBox, Region}
+import javafx.scene.layout.{HBox, Region, VBox}
 import sdfx.core.protocol.{MemoryInfo, ModelEntry}
 import sdfx.engine.{EngineSelection, EngineState}
 import sdfx.ui.vm.ModelVM
@@ -21,6 +21,9 @@ final class TopBar(
   // ---- checkpoint picker -------------------------------------------------------------------------------
   private val ckptName = W.label("", "picker-name")
   private val ckptBadge = W.label("", "badge")
+  ckptName.setMinWidth(0)
+  ckptBadge.setMinWidth(Region.USE_PREF_SIZE)
+  ckptBadge.managedProperty.bind(ckptBadge.visibleProperty)
   private val ckptChevron = Icons.chevronDown(12)
   private val ckptBtn = new Button()
   ckptBtn.setGraphic(W.hbox(8, ckptName, ckptBadge, W.spacer(), ckptChevron))
@@ -63,7 +66,7 @@ final class TopBar(
   private val vae = new ComboBox[String](ctx.catalog.vaes)
   vae.setValue(model.vae.get)
   vae.setPrefWidth(175)
-  W.tip(vae, "VAE: Automatic = the checkpoint's own VAE")
+  W.tip(vae, "Automatic uses the checkpoint VAE or its paired decoder. Choose companion files in Settings → Model folders.")
   private var syncing = false
   vae.valueProperty.addListener((_, _, v) =>
     if !syncing && v != null && v != model.vae.get then
@@ -166,12 +169,23 @@ final class TopBar(
     r.setMaxHeight(20)
     r
 
-  private val title = W.label("SDNUI", "app-title")
+  private val title = W.label(if EngineSelection.availableBackends == Vector("vulkan") then "SDV-NUI" else "SDNUI", "app-title")
   title.setMinWidth(Region.USE_PREF_SIZE)
   private val brand = W.hbox(8, AppIcon.emblem(22), title)
   brand.setMinWidth(Region.USE_PREF_SIZE)
 
-  val node: HBox =
+  val node: VBox =
+    val options = W.hbox(8, W.label("VAE", "bar-label"), vae, sep(), W.label("Clip skip", "bar-label"), clip)
+    options.setId("model-options")
+    val toggle = W.disclosure("model-options-toggle", "Model options", options)
+    W.tip(toggle, "VAE and Clip skip")
+    def markOverrides(): Unit =
+      val custom = model.clipSkip.get != 1 || !Set("", "Automatic")(model.vae.get)
+      toggle.getStyleClass.remove("options-active")
+      if custom then toggle.getStyleClass.add("options-active")
+    model.vae.addListener((_, _, _) => markOverrides())
+    model.clipSkip.addListener((_, _, _) => markOverrides())
+    markOverrides()
     val h = new HBox(
       8,
       brand,
@@ -180,11 +194,7 @@ final class TopBar(
       ckptBtn,
       W.button("Models…", "Browse model previews")(ctx.openModelBrowser("checkpoint", None)),
       refreshBtn,
-      sep(),
-      W.label("VAE", "bar-label"),
-      vae,
-      W.label("Clip skip", "bar-label"),
-      clip,
+      toggle,
       W.spacer(),
       dryBadge,
       vram,
@@ -196,9 +206,10 @@ final class TopBar(
       settingsBtn
     )
     h.setAlignment(Pos.CENTER_LEFT)
-    h.getStyleClass.add("top-bar")
-    h.setPadding(new Insets(8, 14, 8, 14))
-    h
+    val box = new VBox(8, h, options)
+    box.getStyleClass.add("top-bar")
+    box.setPadding(new Insets(8, 14, 8, 14))
+    box
 
 object TopBar:
   private[ui] def checkpointKind(entry: Option[ModelEntry], loaded: Option[sdfx.core.protocol.LoadedModel]): Option[String] =

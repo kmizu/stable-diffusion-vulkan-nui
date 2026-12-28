@@ -210,6 +210,18 @@ object W:
     c.selectedProperty.bindBidirectional(p)
     tip(c, tooltip)
 
+  /** A compact header switch. Keep the editors mounted, including their drafts and bindings. */
+  def disclosure(id: String, text: String, details: Node): ToggleButton =
+    val arrow = Icons.chevronRight(11)
+    val button = new ToggleButton(text, arrow)
+    button.setId(id)
+    button.setGraphicTextGap(6)
+    button.getStyleClass.add("compact-button")
+    button.selectedProperty.addListener((_, _, on) => arrow.setRotate(if on then 90 else 0))
+    details.visibleProperty.bind(button.selectedProperty)
+    details.managedProperty.bind(button.selectedProperty)
+    button
+
   def textField(p: StringProperty, prompt: String = ""): TextField =
     val t = new TextField()
     t.textProperty.bindBidirectional(p)

@@ -1,8 +1,49 @@
 # Windows x64 Vulkan edition
 
-Extract the entire Vulkan ZIP to a writable directory, then open `SDV-NUI.exe`. In Settings, add a folder containing an SD1.5 or SDXL checkpoint to the checkpoint directories. Select the checkpoint in the main window and generate a txt2img image. The application includes its Java runtimes, inference DLL and Vulkan compute backend.
+Extract the entire Vulkan ZIP to a writable directory, then open `SDV-NUI.exe`. In Settings, add your checkpoint or diffusion model folder to the checkpoint directories. Select the model at the top, enter a prompt, check the size and press Ctrl+Enter. Expand **Model options** for the VAE and **More tools** in the sidebar for less frequent tasks. The application includes its Java runtimes, inference DLL and Vulkan compute backend. Supply your own generation weights.
+
+Vulkan is the only GPU backend. The CPU still handles file access, tokenization, host buffers and other supporting work. CUDA, Python, PyTorch and ONNX Runtime are unnecessary for this distribution.
 
 Install the graphics manufacturer's Vulkan-capable Windows driver. The package includes the Microsoft Visual C++ x64 runtime DLLs used by its native libraries. To exercise the desktop or MCP with a simulated image, add `--dry-run`. That mode runs on the JVM without loading a checkpoint or Vulkan DLL.
+
+## Split models
+
+For Anima, the following layout works with the default checkpoint directory.
+
+```text
+models/
+  checkpoints/anima-base-v1.0.safetensors
+  text_encoders/qwen_3_06b_base.safetensors
+  vae/qwen_image_vae.safetensors
+```
+
+You can also use an existing `Stable-diffusion`, `diffusion_models` or `unet` folder. The worker checks beside the diffusion file and under the model root in `text_encoders`, `text_encoder`, `clip`, `vae` and `VAE`. Matching ignores case and common separators. SafeTensors and GGUF files may include a precision suffix. For MOSS, add `tokenizers/moss-image/tokenizer.json` or `tokenizers/tokenizer_qwen3.5.json`.
+
+| Family and profile ID | Text encoder file stems | VAE file stem | Initial Euler steps / CFG |
+| --- | --- | --- | --- |
+| Anima · `anima` | `qwen_3_06b_base` | `qwen_image_vae` | 20 / 4 |
+| Z-Image · `z_image` | `qwen_3_4b` or `Qwen3-4B-Instruct-2507` | `ae` | Turbo 9 / 1, other 20 / 4 |
+| MOSS-Image · `moss_image` | `Qwen3.5-9B` plus tokenizer | `flux2-vae` | 20 / 3 |
+| FLUX.1 · `flux` | `clip_l` and `t5xxl` | `ae` | schnell 4 / 1, dev 20 / 1 |
+| FLUX.2 Klein · `klein4`, `klein9` | Qwen3 4B as above for 4B, `qwen3_8b` for 9B | `flux2-vae` | distilled 4 / 1, base 20 / 4 |
+| Qwen Image · `qwen_image` | `Qwen2.5-VL-7B-Instruct` | `qwen_image_vae` | 20 / 4 |
+
+Keep the variant names `turbo`, `schnell`, `9b` and `base` in diffusion filenames so the worker and clients can distinguish variants sharing one architecture. Start with **Automatic** for the VAE and scheduler. The recommended side is 1024 pixels. Reduce the image size or select automatic memory placement if VRAM is limited. See the [verification matrix](vulkan-parity.md#model-families) for tested variants.
+
+When the files live elsewhere or several candidates match, expand **Settings → Model folders → Model components**. Choose the family, browse to each missing file, save and reload the model. **Auto** clears an override. For MCP the same preferences live in `config/settings.json` under the selected home. For example, to pin the Anima pair, merge the following into that file while the app is closed.
+
+```json
+{
+  "vulkan_components": {
+    "anima": {
+      "llm": "D:/models/text_encoders/qwen_3_06b_base.safetensors",
+      "vae": "D:/models/vae/qwen_image_vae.safetensors"
+    }
+  }
+}
+```
+
+FLUX.1 uses the keys `clip_l` and `t5xxl` in place of `llm`. MOSS also accepts `tokenizer`. MCP `get_status` lists profile IDs under `engine.split_models` and `set_model` returns resolved filenames in `loaded.components`.
 
 ## Supported generation
 
@@ -55,21 +96,23 @@ Vulkan device numbering depends on the installed hardware and driver. On an inte
 
 ## Build
 
-Use a Windows x64 JDK 25, sbt, PowerShell, and the Visual Studio 2022 C++ x64 Build Tools, CMake, Git and the x64 redistributable files. The packager finds them through VS Installer or `VCToolsRedistDir`. You can also pass `-VulkanVcRedistDir` with the path to `VC/Redist/MSVC/<version>`. From the repository root:
+Use a Windows x64 JDK 25, sbt, PowerShell, Visual Studio 2022 or 2026 C++ x64 Build Tools, CMake with Ninja, Git and the x64 redistributable files. The packager finds the tools through VS Installer and accepts `VCToolsRedistDir` or `-VulkanVcRedistDir` for `VC/Redist/MSVC/<version>`.
+
+The build also needs the Vulkan SDK shader compiler `glslc.exe` with `GL_EXT_integer_dot_product` support. SDK 1.4.328.1 was tested. Put it on PATH, set `VULKAN_SDK` or place the compiler and its dependencies under `target/vulkan-sdk/Bin`. The build compiles stable-diffusion.cpp's own Vulkan shaders, including the INT8 ConvRot kernels for MOSS, and uses the matching prebuilt ggml Vulkan backend. End users only need their GPU driver. Run the following in the repository root.
 
 ```powershell
 $env:JAVA_HOME = 'C:\path\to\jdk-25'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 $env:SDFX_VULKAN_ONLY = 'true'
-sbt -batch ui/assembly vulkanWorker/assembly
-.\scripts\package_windows.ps1 -VulkanOnly -JdkHome $env:JAVA_HOME
+.\scripts\build.bat --jars-only
+.\scripts\package_windows.ps1 -VulkanOnly -JdkHome $env:JAVA_HOME -Version 0.71
 ```
 
 The packager fetches the Windows Vulkan archive from [stable-diffusion.cpp f296cb0](https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1129-f296cb0) and verifies SHA-256 `00f1093279b64a1a4b3a14d8cb7b6fe1920cb8eda31f2fde30e17546fbf8e78d`. To reuse a local archive, pass the downloaded ZIP with `-VulkanArchive`. The packaged DLLs and their upstream license texts are under `vulkan/bin`.
 
 ## Face restoration and WD tags
 
-The packager builds a patched CLIP vision loader and the ncnn Vulkan bridge. First builds download the pinned source and SDK. Add `-IncludeVulkanWd` to bundle the WD ViT tagger weights and tag table.
+For a development run, `scripts\build.bat` without flags prepares both JARs and the native runtime, then `run.bat` starts the application. Use `--runtime-only` on the build script to rebuild just the native files. The two build paths share `prepare_vulkan_runtime.ps1`. The first native build compiles the patched inference library and ncnn Vulkan from pinned sources, including ncnn commit `7e36d25cb153092ba87a60530455c7376fedf452` and its glslang submodule. The build verifies pnnx 20261020 and the converted NudeNet detector. Add `-IncludeVulkanWd` to bundle the WD ViT tagger weights and tag table.
 
 For GFPGAN 1.4, download the [FaceFusion ONNX model](https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/gfpgan_1.4.onnx) and verify SHA-256 `accc4757b26bdb89b32b4d3500d4f79c9dff97c1dd7c7104bf9dcb95e3311385`. Name it `gfpgan.onnx` and convert with pnnx 20261020:
 

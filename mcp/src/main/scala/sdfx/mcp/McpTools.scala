@@ -68,15 +68,21 @@ final class McpTools(
       try catalog.refresh()
       catch case NonFatal(_) => ()
 
-  private def modelKind(checkpoint: Option[String]): String =
-    checkpoint.flatMap(catalog.findCheckpoint).map(_.kind)
-      .orElse(services.supervisor.loadedModel.map(_.kind))
-      .getOrElse("")
-      .toLowerCase
-
-  private def defaultSide(checkpoint: Option[String]): Int =
-    val k = modelKind(checkpoint)
-    if k.contains("xl") || k.contains("sd3") || k.contains("flux") then 1024 else 512
+  private def modelDefaults(checkpoint: Option[String]): DiffusionProfile.Sampling =
+    val entry = checkpoint.flatMap(catalog.findCheckpoint)
+    val current = services.supervisor.loadedModel.filter(m => checkpoint.isEmpty || entry.exists(e => samePath(e.path, m.path)))
+    val kind = current.map(_.kind).orElse(entry.map { e =>
+      // Inspect just the requested checkpoint, never every entry in a potentially remote catalog.
+      if e.kind == "unknown" && services.supervisor.hello.exists(_.splitModels.nonEmpty) then
+        Await.result(services.client.raw("probe_model", ujson.Obj("path" -> e.path)), 30.seconds)("kind").str
+      else e.kind
+    }).getOrElse("")
+    val name = current.map(_.name).orElse(entry.map(_.name)).getOrElse("")
+    DiffusionProfile.sampling(kind, name).getOrElse {
+      val k = kind.toLowerCase(java.util.Locale.ROOT)
+      val side = if k.contains("xl") || k.contains("sd3") || k.contains("flux") then 1024 else 512
+      DiffusionProfile.Sampling(20, 7, side, "DPM++ 2M")
+    }
 
   private def matchName(kind: String, value: String, options: Seq[String]): String =
     if options.isEmpty then value
@@ -106,9 +112,10 @@ final class McpTools(
         if catalog.findVae(v).isEmpty then
           throw ToolError(s"VAE not found: $v. Available: Automatic, None${catalog.vaes.map(", " + _.name).mkString}")
       }
+      val defaults = modelDefaults(checkpoint)
       val samplerNames = catalog.samplers.samplers.filter(_.supported).map(_.name)
       val sampler = a.str("sampler_name").map(s => matchName("sampler", s, samplerNames)).getOrElse(
-        if samplerNames.isEmpty || samplerNames.contains("DPM++ 2M") then "DPM++ 2M" else samplerNames.head
+        if samplerNames.isEmpty || samplerNames.contains(defaults.sampler) then defaults.sampler else samplerNames.head
       )
       val schedulers = catalog.samplers.schedulers
       val scheduler = a.str("scheduler").map(s =>
@@ -191,7 +198,7 @@ final class McpTools(
           def f8(v: Int) = math.max(64, math.min(2048, v) / 8 * 8)
           (f8(w), f8(h))
         case _ =>
-          val s = defaultSide(checkpoint)
+          val s = defaults.side
           (s, s)
 
       val p = GenerationParams(
@@ -201,8 +208,8 @@ final class McpTools(
         subseed = extended.subseed, subseedStrength = extended.subseedStrength, eta = extended.eta,
         samplerName = sampler,
         scheduler = scheduler,
-        steps = a.int("steps", 1, 150).getOrElse(20),
-        cfgScale = a.num("cfg_scale", 0, 30).getOrElse(7.0),
+        steps = a.int("steps", 1, 150).getOrElse(defaults.steps),
+        cfgScale = a.num("cfg_scale", 0, 30).getOrElse(defaults.cfg),
         width = a.int("width", 1, MaxImageSide).getOrElse(dw),
         height = a.int("height", 1, MaxImageSide).getOrElse(dh),
         batchSize = batch,
@@ -723,9 +730,9 @@ final class McpTools(
       "negative_prompt" -> Schema.str("Negative prompt (things to avoid)."),
       "width" -> Schema.int("Image width in px, any size (generated rounded up to a multiple of 8, at least 64). Default 512 (SD1.5) / 1024 (SDXL)" + (if img2img then "; img2img defaults to the init image size." else "."), Some(1), Some(65536)),
       "height" -> Schema.int("Image height in px, any size (rounded up to a multiple of 8, at least 64). Same defaults as width.", Some(1), Some(65536)),
-      "steps" -> Schema.int("Sampling steps.", Some(1), Some(150), Some(20)),
-      "cfg_scale" -> Schema.num("Classifier-free guidance scale.", Some(0.0), Some(30.0), Some(7.0)),
-      "sampler_name" -> Schema.str("Sampler (see list_samplers), e.g. 'Euler a', 'DPM++ 2M'.", default = Some("DPM++ 2M")),
+      "steps" -> Schema.int("Sampling steps. Defaults follow the selected model.", Some(1), Some(150)),
+      "cfg_scale" -> Schema.num("Classifier-free guidance scale. Use set_model first for model-specific defaults.", Some(0.0), Some(30.0)),
+      "sampler_name" -> Schema.str("Sampler (see list_samplers). Defaults to Euler for split models and DPM++ 2M for SD."),
       "scheduler" -> Schema.str("Schedule type (see list_samplers), e.g. Automatic, Karras.", default = Some("Automatic")),
       "seed" -> Schema.int("Seed; -1 = random. The actual seed is returned for each image.", Some(-1), Some(4294967295L), Some(-1)),
       "batch_size" -> Schema.int(s"Images per batch. batch_size * n_iter <= $MaxImages.", Some(1), Some(MaxImages), Some(1)),
@@ -826,6 +833,7 @@ final class McpTools(
   private def modelJson(m: LoadedModel): ujson.Obj =
     val o = ujson.Obj("name" -> m.name, "path" -> m.path, "kind" -> m.kind, "hash" -> m.hash.take(10))
     m.vaeName.foreach(v => o("vae") = v)
+    if m.components.nonEmpty then o("components") = ujson.Obj.from(m.components.map((k,v) => k -> ujson.Str(Path.of(v).getFileName.toString)))
     o
 
   private def loadedJson: ujson.Value = services.supervisor.loadedModel.fold[ujson.Value](ujson.Null)(modelJson)
@@ -1022,11 +1030,12 @@ final class McpTools(
           catch case NonFatal(e) => throw ToolError(s"refresh failed: ${msg(e)}")
         else ensureCatalog()
         val loaded = services.supervisor.loadedModel
-        val cks = catalog.checkpoints.map { c =>
+        val entries = catalog.checkpoints.map(c => loaded.filter(m => samePath(m.path, c.path)).fold(c)(m => c.copy(kind = m.kind)))
+        val cks = entries.map { c =>
           ujson.Obj("name" -> c.name, "kind" -> c.kind, "path" -> c.path, "size_mb" -> c.sizeMb, "loaded" -> loaded.exists(m => samePath(m.path, c.path)))
         }
         val v = ujson.Obj("checkpoints" -> ujson.Arr.from(cks), "vaes" -> ujson.Arr.from(catalog.vaes.map(_.name)), "loaded" -> loadedJson)
-        val lines = catalog.checkpoints.map(c => s"${if loaded.exists(m => samePath(m.path, c.path)) then "* " else "  "}${c.name} [${c.kind}]")
+        val lines = entries.map(c => s"${if loaded.exists(m => samePath(m.path, c.path)) then "* " else "  "}${c.name} [${c.kind}]")
         ToolResult.json(v, Some((s"Checkpoints (${cks.size}, * = loaded):" +: lines :+ s"VAEs: ${if catalog.vaes.isEmpty then "(none)" else catalog.vaes.map(_.name).mkString(", ")}").mkString("\n")))
       }),
     tool("set_model", "Load checkpoint",
@@ -1050,7 +1059,7 @@ final class McpTools(
           val loaded=try
             val reusable=Option.when(services.supervisor.isRunning && services.supervisor.state.isInstanceOf[EngineState.Ready])(
               services.supervisor.loadedModel).flatten.filter(m => samePath(m.path,selected.path))
-            val selectedModel=if reload || reusable.isEmpty then services.loadCheckpoint(name)
+            val selectedModel=if reload || reusable.isEmpty then services.loadCheckpoint(name, vae = vae)
               else
                 services.updateSettings(_.copy(lastModel=Some(selected.name)))
                 reusable.get
@@ -1155,7 +1164,8 @@ final class McpTools(
       )
       sup.hello.foreach { h =>
         v("engine") = ujson.Obj("version" -> h.engineVersion, "device" -> h.device, "cuda" -> h.cuda, "vram_mb" -> h.vramMb, "python" -> h.python,
-          "torch" -> h.torch.map(ujson.Str(_)).getOrElse(ujson.Null), "dry_run" -> h.dryRun, "features" -> ujson.Arr.from(h.features))
+          "torch" -> h.torch.map(ujson.Str(_)).getOrElse(ujson.Null), "dry_run" -> h.dryRun, "features" -> ujson.Arr.from(h.features),
+          "split_models" -> ujson.Arr.from(h.splitModels))
         if h.vulkanDevices.nonEmpty then v("engine")("vulkan_devices") = ujson.Arr.from(h.vulkanDevices)
       }
       ToolResult.json(v)

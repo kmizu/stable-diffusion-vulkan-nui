@@ -1,6 +1,8 @@
 # Handoff: bundling the A1111 extension index into stable-diffusion-nui
 
-## Windows Vulkan distribution (2026-11-26)
+## Windows Vulkan distribution (v0.71)
+
+Use `scripts\build.bat` with JDK 25 and `scripts\package_windows.ps1 -VulkanOnly -Version 0.71`. Model profiles live in `DiffusionProfile` and are shared by the desktop, MCP and worker. See [model layout](WINDOWS_VULKAN.md#split-models) and [hardware checks](vulkan-worker-verification.md). The original plugin and release notes below are historical.
 
 The current goal is to port the complete desktop and MCP feature set to the CUDA-free Vulkan worker. See the [feature inventory](vulkan-parity.md) for remaining gaps. [Build and usage](WINDOWS_VULKAN.md) covers the Java 25 worker, adapter selection and supported operations. [Verification](vulkan-worker-verification.md) records packaged runs on Radeon 780M and RTX 3090.
 

@@ -40,7 +40,8 @@ final class EngineSupervisor(
     loadInterruptGrace: FiniteDuration = 60.seconds,
     startTimeout: FiniteDuration = 45.minutes,
     reloadTimeout: FiniteDuration = 30.minutes,
-    extraFeatures: () => Seq[String] = () => Nil
+    extraFeatures: () => Seq[String] = () => Nil,
+    reloadParams: ujson.Value => ujson.Value = identity
 ):
   import EngineProcess.*
 
@@ -231,7 +232,7 @@ final class EngineSupervisor(
           if forgotten then log(s"[sdfx] $tpe after restart failed, continuing without a model: ${e.getMessage}")
     lastLoad.foreach { params =>
       log("[sdfx] reloading last model after restart")
-      reload(Protocol.Types.LoadModel, params, r => _loaded = Try(Json.fromJs[LoadedModel](r)).toOption)
+      reload(Protocol.Types.LoadModel, reloadParams(params), r => _loaded = Try(Json.fromJs[LoadedModel](r)).toOption)
     }
     lastVae.foreach { params =>
       reload(Protocol.Types.SetVae, params, r => Try(Json.fromJs[LoadedModel](r)).toOption.foreach(m => _loaded = Some(m)))

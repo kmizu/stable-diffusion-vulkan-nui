@@ -214,12 +214,12 @@ object RealLocalizationCheck:
       val tipJa = tooltips.count(isJapanese)
       checked(s"tool tips on controls: $tipJa of ${tooltips.size} show Japanese")
       require(tipJa > 50, "expected many translated tool tips")
-      // Scope to txt2img's Sampling card: several other panels and Hires have
+      // Scope to txt2img's generation settings: several other panels and Hires have
       // scheduler lists too, and lookupAll returns them in no defined order.
       val schedule = fx {
         val cards = window.panels(Mode.Txt2Img).content.getChildren.asScala.collect { case v: javafx.scene.layout.VBox => v }
         val sampling = cards.find(v => Option(v.lookup(".card-title")).exists {
-          case label: Label => label.getText == "サンプリング"
+          case label: Label => label.getText == "生成設定"
           case _ => false
         }).getOrElse(throw new IllegalStateException("txt2img sampling card not found"))
         sampling.lookupAll(".combo-box").asScala.collect { case c: ComboBox[?] => c.asInstanceOf[ComboBox[String]] }
