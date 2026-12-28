@@ -12,14 +12,22 @@ param(
     [ValidateSet('auto','gpu','model_offload','sequential_offload')][string]$VramMode = 'auto',
     [ValidateRange(0,2147483647)][int]$VramBudgetGib = 0,
     [switch]$VaeTiling,
-    [ValidateRange(1,180)][int]$GenerationTimeoutMinutes = 15
+    [ValidateRange(1,180)][int]$GenerationTimeoutMinutes = 15,
+    [ValidateRange(0,30)][double]$CfgScale,
+    [string]$Lora,
+    [ValidateRange(-10,10)][double]$LoraWeight = 1.0,
+    [string]$LoraPrompt,
+    [ValidateRange(1,150)][int]$LoraSteps,
+    [ValidateRange(0,30)][double]$LoraCfg,
+    [string]$InitImage,
+    [string]$SecondInitImage,
+    [ValidateRange(0,1)][double]$Strength = 0.75
 )
 # Exercise the extracted launcher's public stdio protocol with a fresh, isolated app home.
 $ErrorActionPreference = 'Stop'
 $exe = Get-Item -LiteralPath $Executable
 $model = Get-Item -LiteralPath $Checkpoint
 $root = [IO.Path]::GetFullPath((Join-Path $OutputRoot ([Guid]::NewGuid().ToString('N'))))
-[IO.Directory]::CreateDirectory((Join-Path $root 'config')) | Out-Null
 $settings = @{
     model_dirs = @{ checkpoints = @($model.DirectoryName) }
     vram_mode = $VramMode
@@ -27,6 +35,16 @@ $settings = @{
     vae_tiling = $VaeTiling.IsPresent
     vulkan_components = $Components
 }
+if ($Lora) {
+    if (!$InitImage -or !$SecondInitImage) { throw '-Lora requires -InitImage and -SecondInitImage' }
+    $adapter = Get-Item -LiteralPath $Lora
+    $sources = Get-Item -LiteralPath $InitImage,$SecondInitImage
+    if ($sources[0].FullName -eq $sources[1].FullName) { throw 'Choose two different input images' }
+    $settings.model_dirs.lora = @($adapter.DirectoryName)
+    $settings.preview_every = 0
+    $Side = 512
+}
+[IO.Directory]::CreateDirectory((Join-Path $root 'config')) | Out-Null
 $settings | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root 'config/settings.json') -Encoding utf8NoBOM
 $start = [Diagnostics.ProcessStartInfo]::new($exe.FullName)
 $start.WorkingDirectory = $exe.DirectoryName
@@ -52,7 +70,7 @@ function Invoke-ServerRequest([int]$Id, [string]$Method, [hashtable]$Payload) {
     $proc.StandardInput.Flush()
     if (!$Id) { return }
     do {
-        $minutes = if ($Payload.name -eq 'txt2img') { $GenerationTimeoutMinutes } else { 15 }
+        $minutes = if ($Payload.name -in 'txt2img','img2img') { $GenerationTimeoutMinutes } else { 15 }
         $line = $proc.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromMinutes($minutes)).GetAwaiter().GetResult()
         if (!$line) { throw "Launcher stopped. Check $root/launcher.log" }
         $response = $line | ConvertFrom-Json -Depth 40
@@ -63,6 +81,34 @@ function Invoke-ServerRequest([int]$Id, [string]$Method, [hashtable]$Payload) {
 }
 function Invoke-ModelTool([int]$Id, [string]$Name, [hashtable]$Payload = @{}) {
     (Invoke-ServerRequest $Id 'tools/call' @{name = $Name; arguments = $Payload}).structuredContent
+}
+function Invoke-CheckedGeneration([int]$Id, [string]$Name, [hashtable]$Payload, [int]$ExpectedSide) {
+    $result = Invoke-ModelTool $Id $Name $Payload
+    if (!$result.images) { throw "$Name returned no images" }
+    $output = $result.images[-1]
+    if (!$output.path -or !(Test-Path -LiteralPath $output.path -PathType Leaf)) { throw "$Name saved no image" }
+    $bitmap = [Drawing.Bitmap]::new($output.path)
+    try {
+        if ($bitmap.Width -ne $ExpectedSide -or $bitmap.Height -ne $ExpectedSide) {
+            throw "Expected $ExpectedSide x $ExpectedSide, got $($bitmap.Width) x $($bitmap.Height) in $($output.path)"
+        }
+        if ($Lora) {
+            # Hash decoded RGB rows only. Prompt metadata alone changes the PNG file hash.
+            $bounds = [Drawing.Rectangle]::new(0, 0, $bitmap.Width, $bitmap.Height)
+            $bits = $bitmap.LockBits($bounds, 'ReadOnly', 'Format24bppRgb')
+            try {
+                $rowBytes = 3 * $bits.Width
+                $pixels = [byte[]]::new($rowBytes * $bits.Height)
+                for ($y = 0; $y -lt $bits.Height; $y++) {
+                    $row = [IntPtr]::Add($bits.Scan0, $y * $bits.Stride)
+                    [Runtime.InteropServices.Marshal]::Copy($row, $pixels, $y * $rowBytes, $rowBytes)
+                }
+                $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pixels))
+                $output | Add-Member -NotePropertyMembers @{ Width = $bits.Width; Height = $bits.Height; PixelSHA256 = $hash }
+            } finally { $bitmap.UnlockBits($bits) }
+        }
+    } finally { $bitmap.Dispose() }
+    return $output
 }
 try {
     Write-Host "Check directory $root"
@@ -93,7 +139,20 @@ try {
         return_images = $false
     }
     if ($Steps) { $parameters.steps = $Steps }
-    $image = (Invoke-ModelTool 4 'txt2img' $parameters).images[0]
+    if ($PSBoundParameters.ContainsKey('CfgScale')) { $parameters.cfg_scale = $CfgScale }
+    if ($Lora) {
+        $parameters.prompt = 'Watercolor painting of a red fox in a field of yellow sunflowers at sunset, blue mountains, warm orange light'
+        $parameters.sampler_name = 'Euler'
+        $parameters.scheduler = 'Automatic'
+        $parameters.model_keyword = $false
+    }
+    $baseline = $parameters.Clone()
+    if ($Lora) {
+        if ($LoraPrompt) { $baseline.prompt = $LoraPrompt }
+        if ($LoraSteps) { $baseline.steps = $LoraSteps }
+        if ($PSBoundParameters.ContainsKey('LoraCfg')) { $baseline.cfg_scale = $LoraCfg }
+    }
+    $image = Invoke-CheckedGeneration 4 'txt2img' $baseline $Side
     $loaded = (Invoke-ModelTool 5 'list_models').loaded
     if ($loaded.kind -ne $Family) { throw "Expected $Family but loaded $($loaded.kind)" }
     if ([IO.Path]::GetFileName($loaded.path) -ne $model.Name) { throw "Unexpected checkpoint $($loaded.path)" }
@@ -112,12 +171,7 @@ try {
             }
         }
     }
-    if (!$image.path -or !(Test-Path -LiteralPath $image.path -PathType Leaf)) { throw 'No image saved' }
-    $bitmap = [Drawing.Image]::FromFile($image.path)
-    try {
-        if ($bitmap.Width -ne $Side -or $bitmap.Height -ne $Side) { throw 'Wrong output dimensions' }
-    } finally { $bitmap.Dispose() }
-    $report = [pscustomobject]@{
+    $report = [ordered]@{
         Device = $engine.device
         Cuda = $engine.cuda
         DryRun = $engine.dry_run
@@ -127,7 +181,36 @@ try {
         Model = $loaded
         Image = $image
         SHA256 = (Get-FileHash -LiteralPath $image.path -Algorithm SHA256).Hash
-    } | ConvertTo-Json -Depth 6
+    }
+    if ($Lora) {
+        $edits = for ($i = 0; $i -lt 2; $i++) {
+            $edit = $parameters + @{
+                init_image = [Convert]::ToBase64String([IO.File]::ReadAllBytes($sources[$i].FullName))
+                denoising_strength = $Strength
+            }
+            Invoke-CheckedGeneration (6 + $i) 'img2img' $edit $Side
+        }
+        if ($edits[0].PixelSHA256 -eq $edits[1].PixelSHA256) { throw 'Changing the img2img source left all pixels unchanged' }
+        $hires = $parameters.Clone()
+        $hires.width = $hires.height = 384
+        $hires.hires = @{ enabled = $true; scale = 1.5; upscaler = 'Latent'; steps = 3; denoising_strength = 0.5 }
+        $enlarged = Invoke-CheckedGeneration 8 'txt2img' $hires 576
+        $adapted = $baseline + @{ loras = @(@{ name = $adapter.BaseName; weight = $LoraWeight }) }
+        $withLora = Invoke-CheckedGeneration 9 'txt2img' $adapted $Side
+        if ($image.PixelSHA256 -eq $withLora.PixelSHA256) { throw 'Enabling the LoRA left all pixels unchanged' }
+        $report.Features = [ordered]@{
+            InitImage = $sources[0].FullName
+            SecondInitImage = $sources[1].FullName
+            Strength = $Strength
+            Img2Img = $edits[0]
+            SecondImg2Img = $edits[1]
+            Hires = $enlarged
+            LoraPath = $adapter.FullName
+            LoraWeight = $LoraWeight
+            Lora = $withLora
+        }
+    }
+    $report = $report | ConvertTo-Json -Depth 6
     $report | Set-Content -LiteralPath (Join-Path $root 'result.json') -Encoding utf8NoBOM
     $report
 } finally {

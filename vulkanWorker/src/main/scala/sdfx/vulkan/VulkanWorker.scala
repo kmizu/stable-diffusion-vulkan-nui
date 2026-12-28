@@ -565,6 +565,8 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
       unsupported("This Vulkan runtime lacks Incantations T2I-Zero")
     val hires = VulkanImageInputs.hires(req)
     val separateHires = VulkanImageInputs.separateHires(req)
+    if split && separateHires && p.hires.upscaler.startsWith("Latent") then
+      unsupported(s"Independent Latent Hires settings on ${model.kind}. Inherit the first pass settings or select Lanczos or Nearest.")
     val refinement = Img2ImgHiresMetadata.active(p.hooks)
     val dir = Files.createDirectories(Path.of(req.outputDir).toAbsolutePath.normalize())
     val start = System.nanoTime()
@@ -635,8 +637,10 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
       val inputs = p.img2img.filter(_ => graph.isEmpty).map(VulkanImageInputs.prepare(_, p.width, p.height, seed, difference, () => job.cancelled))
       def maskConditioning(strength: Double): Double =
         VulkanImageInputs.maskConditioning(p.hooks.get("conditioning_highres_fix"), strength)
+      val denoise = p.img2img.fold(0.75)(_.denoisingStrength)
+      val (baseSteps, baseStrength) = VulkanImageInputs.img2imgSchedule(p.steps, denoise, split && inputs.nonEmpty)
       val imageOptions = new VulkanInference.ImageOptions(inputs.map(_.init).orNull,
-        inputs.flatMap(_.mask).orNull, p.img2img.fold(0.75)(_.denoisingStrength), hires.filterNot(_ => separateHires).orNull, maskConditioning(p.img2img.fold(0.75)(_.denoisingStrength)))
+        inputs.flatMap(_.mask).orNull, baseStrength, hires.filterNot(_ => separateHires).orNull, maskConditioning(denoise))
       def progress(pass: Option[String]): VulkanInference.Progress = (stage, step, total) =>
         if step > 0 && total > 0 && job.sensorFailure.isEmpty && !job.cancelled then
           try temperature.foreach(_.step())
@@ -676,7 +680,7 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
           activePrompt, planned.fold(p.loras)(_.loras), seed, gen.scheduler, () => job.cancelled, pass, difference,
           fooocus = fooocusAssets, aestheticDigest = recordAesthetic, aestheticProgress = aestheticProgress)
         case None =>
-          val generated = backend.generate(activePrompt, p.negativePrompt, p.width, p.height, p.steps, p.cfgScale, seed,
+          val generated = backend.generate(activePrompt, p.negativePrompt, p.width, p.height, baseSteps, p.cfgScale, seed,
             samplers(p.samplerName), scheduleName(p.scheduler, gen.scheduler), p.clipSkip, imageOptions, activeConditioning, progress(None))
           val highres = if !separateHires then generated else
             job.check()
@@ -689,11 +693,8 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
             val method = samplers.getOrElse(sampler,unsupported(s"hires sampler $sampler"))
             val scheduler = h.scheduler.getOrElse(p.scheduler)
             val schedule = if scheduler == "Automatic" then defaultSchedule(sampler) else scheduler
-            val steps = if native.steps == 0 then p.steps else native.steps
-            // sd.cpp img2img retains floor(scheduleSteps*strength)+1 steps.
-            val scheduleSteps = math.max(steps,math.floor(steps/native.strength).toInt)
-            if scheduleSteps > 10000 then invalid("Hires schedule exceeds 10000 steps")
-            val strength = (steps - 0.5) / scheduleSteps
+            val steps = native.steps
+            val (scheduleSteps, strength) = VulkanImageInputs.img2imgSchedule(steps, native.strength, split, hires = true)
             val pass = p.copy(width = w, height = ht, steps = steps, samplerName = sampler, scheduler = schedule,
               cfgScale = h.cfgScale.getOrElse(p.cfgScale), prompt = Option(h.prompt).filter(_.nonEmpty).getOrElse(activePrompt),
               negativePrompt = Option(h.negativePrompt).filter(_.nonEmpty).getOrElse(p.negativePrompt),
@@ -703,7 +704,12 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
             backend.generate(pass.prompt,pass.negativePrompt,w,ht,scheduleSteps,pass.cfgScale,seed,method,
               scheduleName(scheduler, schedule),p.clipSkip,
               new VulkanInference.ImageOptions(source,mask,strength,null,maskConditioning(strength)),condition,progress(Some("hires")))
-          Seq(inputs.fold(highres)(_.finish(highres)))
+          // The native VAE can round Hires dimensions to a coarser grid than the UI.
+          val sized = hires match
+            case Some(h) if split && (highres.getWidth != h.width || highres.getHeight != h.height) =>
+              VulkanImageInputs.resize(highres, h.width, h.height, 0)
+            case _ => highres
+          Seq(inputs.fold(sized)(_.finish(sized)))
       rendered.map { first =>
         job.check()
         val initial = refinement.fold(first) { h =>
@@ -781,9 +787,10 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
               case None =>
                 val conditioning2 = prepareConditioning(req.copy(params = refinementParams.copy(prompt = prompt,
                   samplerName = sampler)), job, resources)
-                backend.generate(prompt, negative, w, ht, refinementParams.steps, refinementParams.cfgScale,
+                val (scheduleSteps, effectiveStrength) = VulkanImageInputs.img2imgSchedule(refinementParams.steps, strength, split)
+                backend.generate(prompt, negative, w, ht, scheduleSteps, refinementParams.cfgScale,
                   seed, method, nativeSchedule, p.clipSkip,
-                  new VulkanInference.ImageOptions(resized, null, strength, null), conditioning2, progress(Some("img2img_hires")))
+                  new VulkanInference.ImageOptions(resized, null, effectiveStrength, null), conditioning2, progress(Some("img2img_hires")))
         }
         aestheticAdapters.foreach { (path, stamp) =>
           if adapterStamp(path) != stamp then invalid(s"Aesthetic Gradients LoRA changed during the job: ${path.getFileName}")
@@ -807,8 +814,10 @@ private final class VulkanWorker(backend: VulkanInference, selection: Option[Str
               "level" -> "info","message" -> s"ADetailer unit ${unit+1} detected $count regions")),
             (pos,neg,w,h,steps,cfg,sampler,regionSeed,opts) => cdFollowup(w, h) match
               case None =>
-                backend.generate(pos,neg,w,h,steps,cfg,regionSeed,samplers.getOrElse(sampler,unsupported(s"ADetailer sampler $sampler")),
-                  scheduleName(p.scheduler, gen.scheduler),p.clipSkip,opts,faceConditioning,progress(Some("adetailer")))
+                val (scheduleSteps, strength) = VulkanImageInputs.img2imgSchedule(steps, opts.strength, split)
+                val detailOptions = new VulkanInference.ImageOptions(opts.init, opts.mask, strength, opts.hires, opts.maskConditioningWeight)
+                backend.generate(pos,neg,w,h,scheduleSteps,cfg,regionSeed,samplers.getOrElse(sampler,unsupported(s"ADetailer sampler $sampler")),
+                  scheduleName(p.scheduler, gen.scheduler),p.clipSkip,detailOptions,faceConditioning,progress(Some("adetailer")))
               case Some(tuner) =>
                 val params = p.copy(prompt = pos, negativePrompt = neg, width = w, height = h, steps = steps,
                   cfgScale = cfg, samplerName = sampler, hires = p.hires.copy(enabled = false),

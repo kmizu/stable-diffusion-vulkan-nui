@@ -12,6 +12,21 @@ private[vulkan] object VulkanImageInputs:
   def img2imgSteps(steps: Int, strength: Double): Int =
     math.min(steps, (steps * strength).toInt + 1)
 
+  /** sd.cpp retains floor(steps * strength) + 1 steps. For flow models the first
+    * sigma is 1, which replaces the source with noise. If a partial pass would
+    * start there, prepend one discarded step and keep the requested sample count.
+    * An independent Hires pass specifies its retained count directly.
+    */
+  def img2imgSchedule(steps: Int, strength: Double, transformer: Boolean, hires: Boolean = false): (Int, Double) =
+    val full = if hires then math.max(steps, (steps / strength).toInt) else steps
+    if full > 10000 then invalid("Hires schedule exceeds 10000 steps")
+    // The native options store strength as float before evaluating the slice.
+    val keepsAll = if hires then full == steps else img2imgSteps(steps, strength.toFloat.toDouble) == steps
+    val scheduled = if transformer && strength < 1 && keepsAll then steps + 1 else full
+    // Aim for the middle of the interval so float rounding cannot change the count.
+    val effective = if scheduled != steps || (hires && !transformer) then (steps - 0.5) / scheduled else strength
+    (scheduled, effective)
+
   val upscalers = Map("Latent" -> "latent", "Latent (antialiased)" -> "latent_antialiased",
     "Latent (bicubic)" -> "latent_bicubic", "Latent (bicubic antialiased)" -> "latent_bicubic_antialiased",
     "Latent (nearest)" -> "latent_nearest", "Latent (nearest-exact)" -> "latent_nearest_exact",
@@ -44,7 +59,8 @@ private[vulkan] object VulkanImageInputs:
       if !Files.isRegularFile(file) then invalid(s"Missing upscaler: $file")
       file.toAbsolutePath.toString
     }
-    new VulkanInference.Hires(native, path.orNull, w, ht, if zero then 1 else h.secondPassSteps, strength)
+    // Inherit the requested first-pass count, excluding any discarded schedule step.
+    new VulkanInference.Hires(native, path.orNull, w, ht, if zero then 1 else effectiveSteps, strength)
   }
 
   def read(path: String): BufferedImage = DiffusionImageInput.readRgb(Path.of(path))

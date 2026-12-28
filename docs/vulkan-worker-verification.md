@@ -1,5 +1,66 @@
 # Windows Vulkan inference verification
 
+## Windows v0.73 — split model image workflows
+
+The Windows x64 ZIP SHA-256 is `c02060d2d199a6e5df457a6affcc0614c09b9ca840eb6f3f73f6f3194bc2a8e9`. The extracted launcher, both JARs and the three checked DLLs matched their staged copies. The inference DLL SHA-256 is `936d64c866a76958cd5dbb482830f6d0e273deca7eca98afb85fa1c7e1283174`. The package scan found no CUDA, PyTorch, Python or ONNX Runtime binaries.
+
+### Image workflow checks
+
+Each run starts the extracted `SDV-NUI.exe --mcp` with a clean home, system-only PATH, offline mode and `CUDA_VISIBLE_DEVICES=-1`. The driver requires a hardware Vulkan device with `cuda=false` and `dry_run=false`. These runs use an RTX 3090, Sequential offload, a 3 GiB weight budget, VAE tiling, Euler, Automatic schedule and seed 7025. The budget governs weight placement. The process also needs memory for the graph, adapters and image buffers.
+
+- **img2img** uses a fox among white flowers and a red panda figurine in a yellow coat as the two inputs. Both requests specify 512 × 512, strength 0.75 and the same prompt about a fox among sunflowers. Changing just the input must change the decoded pixels.
+- **Hires** starts at 384 × 384 and runs a second Latent pass at 576 × 576, strength 0.5, three steps. Check the two sampling runs in `launcher.log` as well as the saved image size.
+- **LoRA** compares 512 × 512 outputs with the same prompt, steps, CFG and seed. Model Keyword is off. The driver compares hashes of decoded BGR pixels to exclude PNG metadata. The native trace records how many adapter tensors were applied.
+
+| Model | Steps / CFG for img2img and Hires | SafeTensors adapter | Weight | Applied tensors | Input change / adapter change |
+| --- | --- | --- | --- | --- | --- |
+| FLUX.1 schnell Q4_K | 4 / 1 | `pvc-shnell-7250+7500` | 1 | 988 / 988 | 66.745 / 33.842 |
+| FLUX.1 dev Q4_K | 8 / 1 | `realism_lora_comfy_converted` | 1 | 152 / 152 | 58.479 / 14.212 |
+| FLUX.2 Klein 9B distilled Q4_0 | 4 / 1 | `dever_orange_splatter_illustration_f2k_9b` | 1 | 224 / 224 | 31.323 / 77.215 |
+| Qwen Image Q4_0 | 6 / 4 | `Qwen-Image-Lightning-4steps-V2.0-bf16` | 1 | 2160 / 2160 | 48.422 / 50.871 |
+| Anima Base v1.0 | 8 / 4 | `anima_base_stcarol_v3_r64_750_OFFICIAL` | 0.85 | 1428 / 1428 | 53.922 / 34.766 |
+
+The last column shows mean absolute differences across the 512 × 512 RGB channels on a scale of 0–255. The first value compares the two img2img sources, the second compares LoRA off and on. These are checks for a change in output. They do not measure quality. Qwen Image used four steps and CFG 1 for **both** sides of the Lightning comparison. The other LoRA comparisons used the steps and CFG in the table. The [v0.72 table](#packaged-generation) lists the FLUX and Qwen component files.
+
+All 25 outputs were inspected. The Klein adapter changed a locomotive scene into orange and black artwork. At four steps the Qwen Image baseline looked blurry, while Lightning resolved the teapot and cup. One concurrent schnell LoRA run stopped with `RAM weight capacity exceeded` during host memory pressure. The entire five-image schnell check passed when run separately with the same settings. On a shared machine, run one check at a time and leave Windows commit headroom.
+
+Anima Base v1.0 uses Qwen3 0.6B Base and the Qwen Image VAE. Before the fix, `lora_te_layers_*` targeted CLIP and loading failed after the diffusion model accepted the adapter. The new mapping preserves Qwen3 attention and MLP projection names. The run applied 840 diffusion and 588 text tensors. The text trace repeats for the two conditioning calls, so the count includes each component once.
+
+The v0.72 schnell control produced **identical pixels** for both source images at four steps and strength 0.75. Rounding retained the entire schedule, including the first sigma of 1 that replaced the source with noise. In v0.73, a partial flow edit that would keep all steps builds one extra schedule step and discards the first sigma. Both runs still sampled four steps. All 262,144 pixels differed between the two v0.73 edits. Explicit strength 1 keeps the full schedule.
+
+Additional Hires checks used the same packaged executable.
+
+- Klein 9B combined the orange illustration LoRA with Latent Hires at a requested 520 × 520. The trace recorded 224/224 tensors in both passes. The PNG measured 520 × 520 after restoring the requested size from the model's aligned canvas.
+- FLUX.1 schnell used Lanczos with independent conditioning, four steps at strength 0.9 and a revised prompt. The 576 × 576 image showed poppies in place of sunflowers.
+- Anima Base also ran 20 + 8 steps at 512 × 512 → 768 × 768 and second-pass strength 0.45. The illustration showed the fox's eyes and distinct petals. The shorter watercolor test had softer edges.
+
+The same package also produced inspected DPM++ 2M / Karras images of a fox among white flowers with SD1.5 (`animekawa_v10`, 512 × 512, Auto with a 5 GiB budget) and SDXL (`animagine-xl-3.1`, 640 × 640, Sequential offload with 3 GiB). Both ran 12 steps at CFG 7. All 87 Vulkan worker tests passed on Java 25.
+
+### Reproducing the image checks
+
+Use the following command with PowerShell 7.2 or later and local files. The optional feature mode uses fixed comparison sizes. Omitting `-Lora` runs the existing single-image check.
+
+```powershell
+$run = @{
+    Executable = 'C:\apps\SDV-NUI\SDV-NUI.exe'
+    Checkpoint = 'D:\models\diffusion_models\flux1-schnell-q4_k.gguf'
+    Family = 'Flux'
+    Profile = 'flux'
+    VramMode = 'sequential_offload'
+    VramBudgetGib = 3
+    VaeTiling = $true
+    Steps = 4
+    CfgScale = 1
+    Lora = 'D:\models\lora\pvc-shnell-7250+7500.safetensors'
+    LoraPrompt = 'A pvc figure of a small red panda wearing a yellow raincoat, on a round white stand, studio lighting'
+    InitImage = 'D:\inputs\fox.png'
+    SecondInitImage = 'D:\inputs\panda.png'
+}
+.\scripts\dev\check_vulkan_package.ps1 @run
+```
+
+Use `-LoraSteps` and `-LoraCfg` to override sampling for both members of the LoRA comparison. The driver writes paths, settings, dimensions and pixel hashes to `result.json`. The adapter files are external to the ZIP.
+
 ## Windows v0.72 — sharing an RTX 3090
 
 The Windows x64 ZIP SHA-256 is `f9e8596a92f22818c47768776daef8c722166aff932fb57b3b16d51ffd4580e6`. The extracted launcher, both JARs, stable-diffusion.dll, ggml-vulkan.dll and ncnn.dll matched the staged build. The native inference DLL SHA-256 is `8e33bc3eca287767f0965ffe6be5ee10510a69289ea3d8e780ef603afd3ee613`. The package scan found no CUDA, PyTorch, Python or ONNX Runtime binaries.

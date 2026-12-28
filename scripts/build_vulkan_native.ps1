@@ -26,6 +26,7 @@ $patches = @('clip-vision.patch','svd.patch','conditioning-stats.patch','mask-co
 # Compose the patches against the pinned Git tree. Only rewrite sources whose blob changes.
 $patches += 'packaged-vulkan.patch'
 $patches += 'streaming-progress.patch'
+$patches += 'anima-text-lora.patch'
 $oldIndex = $env:GIT_INDEX_FILE
 $patchIndex = Join-Path $Cache ("patches-" + [guid]::NewGuid() + ".index")
 try {

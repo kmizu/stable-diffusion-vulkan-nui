@@ -49,6 +49,12 @@ FLUX.1 uses the keys `clip_l` and `t5xxl` in place of `llm`. MOSS also accepts `
 
 The worker supports SD1.5 and SDXL txt2img, img2img, masked inpainting, hires passes, external VAEs, LoRAs, textual inversion and single-network ControlNet. Sampler and scheduler choices come from the worker. See the [feature inventory](vulkan-parity.md) for individual commands, extension hooks and limits.
 
+For Anima Base, FLUX.1 schnell and dev, FLUX.2 Klein 9B distilled and the original Qwen Image, start with Euler and the Automatic scheduler.
+
+- For img2img, load an image and try a denoising strength of 0.55 to retain more of its composition. At 0.75 the four-step flow models still use the source. At 1 the first step can replace it with noise.
+- Place a compatible SafeTensors adapter in a configured LoRA folder. Use a single weight, for example `<lora:adapter_name:0.85>`. Match the training model and follow the adapter's trigger and sampling recommendations. Anima adapters can include both the diffusion model and the Qwen3 text encoder. For Qwen Image Lightning 4-step V2.0 use four steps and CFG 1.
+- For Hires, try Latent, 1.5×, three second-pass steps and strength 0.5. Keep the same prompt, LoRA, CFG, sampler and scheduler for both passes. To change those settings in the second pass, choose a pixel upscaler such as Lanczos or Nearest. Hires Fix Tweaks requires a Stable Diffusion U-Net.
+
 Select a full single-file checkpoint in SafeTensors, PyTorch checkpoint or GGUF format. The model list keeps `.ckpt`, `.pt`, `.pth`, `.bin` and `.gguf` in the selection name so files with the same stem can be selected separately.
 
 When an img2img hook runs on a Vulkan graph, the worker resizes the internal canvas to the dimensions the model requires and restores the requested output size after decoding. Masked img2img composites at the output size using the original image and mask.
@@ -113,7 +119,7 @@ $env:JAVA_HOME = 'C:\path\to\jdk-25'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 $env:SDFX_VULKAN_ONLY = 'true'
 .\scripts\build.bat --jars-only
-.\scripts\package_windows.ps1 -VulkanOnly -JdkHome $env:JAVA_HOME -Version 0.72
+.\scripts\package_windows.ps1 -VulkanOnly -JdkHome $env:JAVA_HOME -Version 0.73
 ```
 
 The packager fetches the Windows Vulkan archive from [stable-diffusion.cpp f296cb0](https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1129-f296cb0) and verifies SHA-256 `00f1093279b64a1a4b3a14d8cb7b6fe1920cb8eda31f2fde30e17546fbf8e78d`. To reuse a local archive, pass the downloaded ZIP with `-VulkanArchive`. The packaged DLLs and their upstream license texts are under `vulkan/bin`.

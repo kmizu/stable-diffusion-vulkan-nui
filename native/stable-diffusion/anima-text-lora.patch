@@ -1,0 +1,20 @@
+diff --git a/src/name_conversion.cpp b/src/name_conversion.cpp
+--- a/src/name_conversion.cpp
++++ b/src/name_conversion.cpp
+@@ -1490,4 +1490,9 @@
+         "token_refiner",
+     };
++    if (sd_version_is_anima(version) && starts_with(name, "te_layers_")) {
++        // networks.lora_anima flattens Qwen3 module paths with underscores.
++        protected_tokens.insert(protected_tokens.end(),
++                                {"o_proj", "gate_proj", "up_proj", "down_proj"});
++    }
+     if (sd_version_is_krea2(version)) {
+         protected_tokens.push_back("text_fusion");
+@@ -1818,3 +1823,6 @@
++    if (is_lora && sd_version_is_anima(version) && starts_with(name, "te.layers.")) {
++        prefix_map["te."] = "text_encoders.llm.model.";
++    }
+     if (sd_version_is_flux(version)) {
+         prefix_map["te1."] = "text_encoders.clip_l.transformer.";
+     }

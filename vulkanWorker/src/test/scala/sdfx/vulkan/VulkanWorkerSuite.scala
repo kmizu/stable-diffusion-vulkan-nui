@@ -4,6 +4,33 @@ import sdfx.core.model.GenerationParams
 import sdfx.core.protocol.{EngineError, GenerationRequest, Json}
 
 class VulkanWorkerSuite extends munit.FunSuite:
+  test("partial flow img2img skips the all-noise sigma without losing a sampling step") {
+    import VulkanImageInputs.{img2imgSchedule, img2imgSteps}
+    for (steps, strength) <- Seq(4 -> 0.75, 1 -> 0.5, 20 -> 0.99, 4 -> 0.749999999) do
+      val (scheduled, effective) = img2imgSchedule(steps, strength, transformer = true)
+      assertEquals(scheduled, steps + 1)
+      assertEquals(img2imgSteps(scheduled, effective.toFloat.toDouble), steps)
+    assertEquals(img2imgSchedule(4, 0.55, transformer = true), (4, 0.55))
+    assertEquals(img2imgSchedule(4, 1.0, transformer = true), (4, 1.0))
+    assertEquals(img2imgSchedule(4, 0.75, transformer = false), (4, 0.75))
+  }
+
+  test("independent flow Hires preserves the source at high partial strength and inherits the requested steps") {
+    import sdfx.core.model.{HiresParams, Img2ImgParams}
+    import VulkanImageInputs.{img2imgSchedule, img2imgSteps}
+    val p = GenerationParams(steps = 4, img2img = Some(Img2ImgParams("source")),
+      hires = HiresParams(enabled = true, upscaler = "Lanczos", prompt = "detail", denoisingStrength = 0.9))
+    val h = VulkanImageInputs.hires(GenerationRequest(p, "outputs")).get
+    assertEquals(h.steps(), 4)
+    for (steps, strength, expected) <- Seq((4, h.strength(), 5), (1, 0.9, 2), (4, 0.5, 8), (4, 1.0, 4)) do
+      val (scheduled, effective) = img2imgSchedule(steps, strength, transformer = true, hires = true)
+      assertEquals(scheduled, expected)
+      assertEquals(img2imgSteps(scheduled, effective.toFloat.toDouble), steps)
+    assertEquals(img2imgSchedule(4, 1.0, transformer = true, hires = true), (4, 1.0))
+    assertEquals(img2imgSchedule(4, 0.9, transformer = false, hires = true), (4, 0.875))
+    intercept[EngineError](img2imgSchedule(4, 0.0001, transformer = true, hires = true))
+  }
+
   test("masked generation restores source pixels and original full-resolution canvas") {
     import java.awt.image.BufferedImage
     import java.nio.file.Files
